@@ -13,3 +13,4 @@ This is a fork of [Slint](https://github.com/slint-ui/slint) used by
 ## Changes on top of v1.19.1
 
 - `core: underline StyledText links only under the mouse`
+- `core: StyledText overflow and wrap properties`

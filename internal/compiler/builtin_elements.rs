@@ -132,7 +132,10 @@ fn default(ty: &Type, text: &str) -> BuiltinPropertyDefault {
                 panic!("enum default `{qualifier}.{value}` on a property of type {ty}")
             };
             assert_eq!(qualifier, enumeration.name, "wrong enum in `{qualifier}.{value}`");
-            let value = enumeration.clone().try_value_from_string(&kebab(value)).unwrap();
+            // Tetogram: `word_wrap` for `word-wrap`, which the `members!` macro can't take
+            // after a `.` (a `-` there may start a literal).
+            let value = value.replace('_', "-");
+            let value = enumeration.clone().try_value_from_string(&kebab(&value)).unwrap();
             ConstantExpression::EnumerationValue(value)
         }
         number => {
@@ -1278,6 +1281,13 @@ fn build(l: &mut Loader) {
         /// Values less than or equal to zero don't limit the number of lines.
         /// \default 0
         in property <int> max-lines;
+        /// Tetogram: how the text behaves when it exceeds the available space. With `elide`, the
+        /// last visible line ends with `…`, including the last line kept by `max-lines`.
+        /// \default clip
+        in property <TextOverflow> overflow;
+        /// Tetogram: how the text wraps if it is too wide to fit in the width of the element.
+        /// \default word-wrap
+        in property <TextWrap> wrap: TextWrap.word_wrap;
         /// The styled text rendered, using CommonMark markup with additional HTML tags for styling.
         /// \default ""
         in property <styled-text> text;

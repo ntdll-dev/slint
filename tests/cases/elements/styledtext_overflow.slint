@@ -1,0 +1,69 @@
+// Copyright © Tetogram contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
+// Tetogram: `StyledText` takes `wrap` and `overflow` like `Text`. A `no-wrap` text measures
+// one line whatever its width, and `overflow: elide` lets a layout squeeze it below that.
+
+import "../../../demos/printerdemo/ui/fonts/Inter-24pt-Regular.ttf";
+
+export component TestCase inherits Window {
+    width: 300px;
+    height: 300px;
+    default-font-family: "Inter 24pt";
+    default-font-size: 20px;
+
+    one-line := StyledText {
+        text: @markdown("aaaa");
+    }
+    wrapped := StyledText {
+        width: 60px;
+        text: @markdown("aaaa **bbbb** cccc dddd");
+    }
+    unwrapped := StyledText {
+        wrap: no-wrap;
+        text: @markdown("aaaa **bbbb** cccc dddd");
+    }
+    elided := StyledText {
+        wrap: no-wrap;
+        overflow: elide;
+        text: @markdown("aaaa **bbbb** cccc dddd");
+    }
+    two-lines := StyledText {
+        width: 60px;
+        max-lines: 2;
+        overflow: elide;
+        text: @markdown("aaaa **bbbb** cccc dddd");
+    }
+    clipped := StyledText {
+        wrap: no-wrap;
+        text: @markdown("aaaa **bbbb** cccc dddd");
+    }
+
+    out property <bool> test-wrap: wrapped.preferred-height > 2 * one-line.preferred-height
+        && unwrapped.preferred-height == one-line.preferred-height
+        // `Text` measures its preferred width unwrapped, so does `StyledText`.
+        && unwrapped.preferred-width > 60px;
+    out property <bool> test-elide: elided.preferred-height == one-line.preferred-height
+        && elided.min-width < 30px
+        && elided.preferred-width > 60px
+        // Without elision, a `no-wrap` text can't be squeezed below its width.
+        && clipped.min-width > 60px
+        && two-lines.preferred-height > one-line.preferred-height
+        && two-lines.preferred-height < wrapped.preferred-height;
+    out property <bool> test: test-wrap && test-elide;
+}
+
+/*
+```rust
+let instance = TestCase::new().unwrap();
+assert!(instance.get_test_wrap());
+assert!(instance.get_test_elide());
+```
+
+```cpp
+auto handle = TestCase::create();
+const TestCase &instance = *handle;
+assert(instance.get_test_wrap());
+assert(instance.get_test_elide());
+```
+*/

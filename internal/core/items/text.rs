@@ -249,6 +249,9 @@ pub struct StyledTextItem {
     pub horizontal_alignment: Property<TextHorizontalAlignment>,
     pub vertical_alignment: Property<TextVerticalAlignment>,
     pub max_lines: Property<i32>,
+    /// Tetogram: `overflow` and `wrap`, as for `Text`.
+    pub overflow: Property<TextOverflow>,
+    pub wrap: Property<TextWrap>,
     pub link_clicked: Callback<StringArg>,
     pub link_color: Property<Color>,
     pub selectable: Property<bool>,
@@ -572,11 +575,11 @@ impl RenderText for StyledTextItem {
     }
 
     fn wrap(self: Pin<&Self>) -> TextWrap {
-        TextWrap::WordWrap
+        self.wrap()
     }
 
     fn overflow(self: Pin<&Self>) -> TextOverflow {
-        TextOverflow::Clip
+        self.overflow()
     }
 
     fn is_markdown(self: Pin<&Self>) -> bool {
