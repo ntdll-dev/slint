@@ -1,0 +1,69 @@
+// Copyright © Tetogram contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
+// Tetogram: content shorter than an AnchoredListView sits at its end (`align-to-end`), with the
+// content paddings; a row's `init` can scroll the list.
+
+//ignore: cpp,js,pyi
+
+import { AnchoredListView, RowAlign } from "std-widgets.slint";
+
+export component TestCase inherits Window {
+    width: 300px;
+    height: 300px;
+
+    in property <int> count: 3;
+    in property <bool> align-to-end: true;
+    out property <length> content-y <=> list.content-y;
+    out property <length> content-height <=> list.content-height;
+    out property <length> row0-top: list.row-top(0);
+    out property <int> row-count: list.row-count();
+    out property <bool> requested;
+
+    list := AnchoredListView {
+        width: 300px;
+        height: 300px;
+        align-to-end: root.align-to-end;
+        content-padding-top: 10px;
+        content-padding-bottom: 8px;
+        for i in root.count: Rectangle {
+            height: 50px;
+            init => {
+                if i == 36 && !root.requested {
+                    root.requested = true;
+                    list.scroll-to-row(5, RowAlign.top, 0, ScrollBehavior.instant);
+                }
+            }
+        }
+    }
+
+    out property <bool> test: list.content-height == 300px && list.row-top(0) == 300px - 8px - 3 * 50px && list.content-y == 0;
+}
+
+/*
+```rust
+let instance = TestCase::new().unwrap();
+let window = instance.window();
+let frame = || {
+    slint_testing::mock_elapsed_time(16);
+    window.dispatch_event(slint::platform::WindowEvent::PointerMoved {
+        position: slint::LogicalPosition::new(-10., -10.),
+    });
+};
+frame();
+assert_eq!(instance.get_content_height(), 300.);
+assert_eq!(instance.get_row0_top(), 300. - 8. - 150.);
+assert_eq!(instance.get_row_count(), 3);
+
+instance.set_align_to_end(false);
+frame();
+assert_eq!(instance.get_content_height(), 10. + 150. + 8.);
+assert_eq!(instance.get_row0_top(), 10.);
+
+// More rows than fit: at the end (stick-to-end), and row 36's init asks for row 5 at the top.
+instance.set_count(40);
+frame();
+assert!(instance.get_requested());
+assert_eq!(instance.get_content_y(), -(10. + 5. * 50.));
+```
+*/

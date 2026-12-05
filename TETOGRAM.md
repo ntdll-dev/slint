@@ -18,3 +18,4 @@ This is a fork of [Slint](https://github.com/slint-ui/slint) used by
 - `core: StyledText::from_parts and raw_text`
 - `core: AnchoredListView layout (row heights, anchor, stick to end, scroll to a row)`
 - `compiler: AnchoredListView widget`
+- `tests: AnchoredListView scenarios`

@@ -1,0 +1,151 @@
+// Copyright © Tetogram contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
+// Tetogram: the AnchoredListView keeps the visible rows in place when rows are inserted above,
+// sticks to the end, and scrolls to rows. See internal/core/model/repeater/anchored.rs.
+
+//ignore: cpp,js,pyi
+
+import { AnchoredListView, RowAlign } from "std-widgets.slint";
+
+export component TestCase inherits Window {
+    width: 300px;
+    height: 300px;
+
+    in property <[length]> rows: [50px, 50px, 50px, 50px, 50px, 50px, 50px, 50px, 50px, 50px, 50px, 50px];
+    in-out property <length> content-y <=> list.content-y;
+    out property <length> content-height <=> list.content-height;
+    out property <length> visible-height <=> list.visible-height;
+    in-out property <bool> stick-to-end <=> list.stick-to-end;
+    out property <int> first-visible-row <=> list.first-visible-row;
+    out property <int> last-visible-row <=> list.last-visible-row;
+    out property <int> anchor-row <=> list.anchor-row;
+    out property <length> anchor-offset <=> list.anchor-offset;
+    out property <bool> at-end <=> list.at-end;
+    out property <bool> scrolling <=> list.scrolling;
+    out property <length> row3-top: list.row-top(3);
+    out property <length> row3-height: list.row-height(3);
+    out property <int> row-at-120: list.row-at(120px);
+    in-out property <int> range-changes;
+    in-out property <int> near-start-calls;
+    in-out property <int> near-end-calls;
+    in-out property <string> last-range;
+
+    callback scroll-to-row(int, RowAlign, length, ScrollBehavior);
+    scroll-to-row(row, align, offset, behavior) => {
+        list.scroll-to-row(row, align, offset, behavior);
+    }
+    callback scroll-to-end(ScrollBehavior);
+    scroll-to-end(behavior) => {
+        list.scroll-to-end(behavior);
+    }
+
+    list := AnchoredListView {
+        width: 300px;
+        height: 300px;
+        estimated-row-height: 50px;
+        cache-extent: 50px;
+        preload-distance: 100px;
+        visible-range-changed(first, last) => {
+            root.range-changes += 1;
+            root.last-range = first + ":" + last;
+        }
+        near-start => {
+            root.near-start-calls += 1;
+        }
+        near-end => {
+            root.near-end-calls += 1;
+        }
+        for height[i] in root.rows: Rectangle {
+            height: height;
+            background: i.mod(2) == 0 ? blue : red;
+        }
+    }
+
+    // Stuck to the end at the start: the last row at the bottom.
+    out property <bool> test: list.stick-to-end && list.content-y == 300px - 12 * 50px && list.last-visible-row == 11 && list.first-visible-row == 6;
+}
+
+/*
+```rust
+use slint::{VecModel, LogicalPosition, platform::WindowEvent};
+use std::rc::Rc;
+
+let instance = TestCase::new().unwrap();
+let window = instance.window();
+let rows = Rc::new(VecModel::from(vec![50.; 100]));
+instance.set_rows(rows.clone().into());
+// A layout pass, as before a frame.
+let frame = || {
+    slint_testing::mock_elapsed_time(16);
+    window.dispatch_event(WindowEvent::PointerMoved { position: LogicalPosition::new(-10., -10.) });
+};
+frame();
+assert!(instance.get_stick_to_end());
+assert_eq!(instance.get_content_height(), 5000.);
+assert_eq!(instance.get_content_y(), -4700.);
+assert_eq!(instance.get_last_visible_row(), 99);
+assert_eq!(instance.get_first_visible_row(), 94);
+assert_eq!(instance.get_row3_top(), 150.);
+assert_eq!(instance.get_row3_height(), 50.);
+assert_eq!(instance.get_row_at_120(), 2);
+assert!(instance.get_at_end());
+
+// New rows at the end while stuck: still at the end.
+rows.push(50.);
+rows.push(80.);
+frame();
+assert_eq!(instance.get_content_y(), -(5130. - 300.));
+assert_eq!(instance.get_last_visible_row(), 101);
+
+// Scrolling away unsticks.
+instance.set_content_y(-2500.);
+frame();
+assert!(!instance.get_stick_to_end());
+assert_eq!(instance.get_first_visible_row(), 50);
+assert_eq!(instance.get_anchor_offset(), 0.);
+assert_eq!(instance.get_last_range(), "50:55");
+let changes = instance.get_range_changes();
+
+// Rows inserted above keep the visible rows in place; content-y moves by their height.
+for _ in 0..4 {
+    rows.insert(0, 50.);
+}
+frame();
+assert_eq!(instance.get_first_visible_row(), 54);
+assert_eq!(instance.get_anchor_offset(), 0.);
+assert_eq!(instance.get_content_y(), -2700.);
+assert!(instance.get_range_changes() > changes);
+// And rows inserted below don't move anything.
+rows.insert(80, 50.);
+frame();
+assert_eq!(instance.get_content_y(), -2700.);
+
+// A smooth scroll to a row lands on it, centered.
+instance.invoke_scroll_to_row(10, RowAlign::Center, 0., slint::language::ScrollBehavior::Smooth);
+frame();
+assert!(instance.get_scrolling());
+for _ in 0..30 {
+    frame();
+}
+assert!(!instance.get_scrolling());
+assert_eq!(instance.get_content_y(), -(10. * 50. - 125.));
+assert_eq!(instance.get_first_visible_row(), 7);
+
+// Near the start of the content.
+instance.set_content_y(-50.);
+frame();
+assert!(instance.get_near_start_calls() >= 1);
+
+// Back to the end and stuck again.
+instance.invoke_scroll_to_end(slint::language::ScrollBehavior::Instant);
+frame();
+assert!(instance.get_stick_to_end());
+assert!(instance.get_at_end());
+assert!(instance.get_near_end_calls() >= 1);
+let end = instance.get_content_y();
+rows.push(60.);
+frame();
+assert_eq!(instance.get_content_y(), end - 60.);
+```
+*/

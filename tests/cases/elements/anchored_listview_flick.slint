@@ -1,0 +1,104 @@
+// Copyright © Tetogram contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
+// Tetogram: rows inserted above the viewport of an AnchoredListView during the inertia of a
+// flick keep the visible rows in place, and the inertia goes on.
+
+//ignore: cpp,js,pyi
+
+import { AnchoredListView } from "std-widgets.slint";
+
+export component TestCase inherits Window {
+    width: 300px;
+    height: 300px;
+
+    in property <[length]> rows;
+    out property <length> content-y <=> list.content-y;
+    out property <int> first-visible-row <=> list.first-visible-row;
+    out property <length> anchor-offset <=> list.anchor-offset;
+    out property <bool> stick-to-end <=> list.stick-to-end;
+
+    list := AnchoredListView {
+        width: 300px;
+        height: 300px;
+        stick-to-end: false;
+        estimated-row-height: 50px;
+        for height[i] in root.rows: Rectangle {
+            height: height;
+            background: i.mod(2) == 0 ? blue : red;
+        }
+    }
+}
+
+/*
+```rust
+use slint::{platform::WindowEvent, LogicalPosition, VecModel};
+use slint_testing::{InternalEvent, LogicalPoint, TouchPhase};
+use std::rc::Rc;
+
+const FRAME_MS: u64 = 16;
+
+let instance = TestCase::new().unwrap();
+let window = instance.window();
+let rows = Rc::new(VecModel::from(vec![50.; 200]));
+instance.set_rows(rows.clone().into());
+
+let frame = || {
+    slint_testing::mock_elapsed_time(FRAME_MS);
+    window.dispatch_event(WindowEvent::PointerMoved { position: LogicalPosition::new(-10., -10.) });
+};
+let touch = |y: f32, phase: TouchPhase| {
+    window.dispatch_event(WindowEvent::internal(InternalEvent::Touch {
+        id: 1,
+        position: LogicalPoint::new(150., y),
+        phase,
+        event_time: None,
+        history: Default::default(),
+    }))
+};
+
+frame();
+assert_eq!(instance.get_content_y(), 0.);
+assert!(!instance.get_stick_to_end());
+
+// A fast flick upwards.
+let mut y = 280.;
+touch(y, TouchPhase::Started);
+for _ in 0..6 {
+    y -= 40.;
+    slint_testing::mock_elapsed_time(FRAME_MS);
+    touch(y, TouchPhase::Moved);
+}
+touch(y, TouchPhase::Ended);
+frame();
+frame();
+let before = instance.get_content_y();
+frame();
+let speed = instance.get_content_y() - before;
+assert!(speed < -1., "the flick must go on after the release: {speed}");
+
+// Rows come in above in the middle of the inertia.
+let first = instance.get_first_visible_row();
+let offset = instance.get_anchor_offset();
+let content_y = instance.get_content_y();
+for _ in 0..5 {
+    rows.insert(0, 50.);
+}
+frame();
+let moved = instance.get_content_y() - content_y + 250.;
+assert!(moved < 0. && moved > 3. * speed, "the inertia must go on by about a frame, not {moved}");
+// What is visible moved by the inertia only.
+let visible_top = |first: i32, offset: f32| first as f32 * 50. + offset;
+let shown_before = visible_top(first + 5, offset);
+let shown_after = visible_top(instance.get_first_visible_row(), instance.get_anchor_offset());
+assert!((shown_after - shown_before + moved).abs() < 0.5, "{shown_before} {shown_after} {moved}");
+
+// And the inertia goes on afterwards.
+let a = instance.get_content_y();
+frame();
+let b = instance.get_content_y();
+frame();
+let c = instance.get_content_y();
+assert!(b < a && c < b, "the inertia must go on: {a} {b} {c}");
+```
+*/
