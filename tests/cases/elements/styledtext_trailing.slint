@@ -1,0 +1,65 @@
+// Copyright © Tetogram contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
+// Tetogram: `trailing-width` keeps room after the last character of a `StyledText`, like a
+// word that isn't drawn: it widens the text, and when the last line has no room for it, it
+// takes a line of its own. The text itself stays as it is.
+
+import "../../../demos/printerdemo/ui/fonts/Inter-24pt-Regular.ttf";
+
+export component TestCase inherits Window {
+    width: 400px;
+    height: 300px;
+    default-font-family: "Inter 24pt";
+    default-font-size: 20px;
+
+    plain := StyledText {
+        text: @markdown("Hello **world**");
+    }
+    boxed := StyledText {
+        text: @markdown("Hello **world**");
+        trailing-width: 40px;
+    }
+    // Wide enough for the text and a small box, not for a big one.
+    fits := StyledText {
+        width: plain.preferred-width + 10px;
+        text: @markdown("Hello **world**");
+        trailing-width: 8px;
+    }
+    wraps := StyledText {
+        width: plain.preferred-width + 10px;
+        text: @markdown("Hello **world**");
+        trailing-width: 40px;
+    }
+    // A box taller than the line makes the line taller.
+    tall := StyledText {
+        text: @markdown("Hello **world**");
+        trailing-width: 8px;
+        trailing-height: 100px;
+    }
+
+    out property <bool> test-width: boxed.preferred-width >= plain.preferred-width + 39px
+        && boxed.preferred-width <= plain.preferred-width + 41px;
+    out property <bool> test-height: boxed.preferred-height == plain.preferred-height
+        && fits.preferred-height == plain.preferred-height
+        // One more line: the heights are rounded up, so two lines may be a pixel less.
+        && wraps.preferred-height >= 2 * plain.preferred-height - 1px
+        && wraps.preferred-height <= 2 * plain.preferred-height
+        && tall.preferred-height > plain.preferred-height;
+    out property <bool> test: test-width && test-height;
+}
+
+/*
+```rust
+let instance = TestCase::new().unwrap();
+assert!(instance.get_test_width());
+assert!(instance.get_test_height());
+```
+
+```cpp
+auto handle = TestCase::create();
+const TestCase &instance = *handle;
+assert(instance.get_test_width());
+assert(instance.get_test_height());
+```
+*/

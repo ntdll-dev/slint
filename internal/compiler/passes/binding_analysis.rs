@@ -1617,6 +1617,12 @@ fn visit_implicit_layout_info_dependencies(
             // Tetogram: the wrap mode and the overflow pick the measurement, as for `Text`.
             vis(&NamedReference::new(item, SmolStr::new_static("wrap")).into(), N);
             vis(&NamedReference::new(item, SmolStr::new_static("overflow")).into(), N);
+            // Tetogram: the room after the last character widens the text, and when it wraps
+            // to a line of its own, its height counts.
+            vis(&NamedReference::new(item, SmolStr::new_static("trailing-width")).into(), N);
+            if orientation == Orientation::Vertical {
+                vis(&NamedReference::new(item, SmolStr::new_static("trailing-height")).into(), N);
+            }
             // A line dropped by the limit is also excluded from the content widths, so
             // `max-lines` is a dependency of both orientations, not just the height.
             vis(&NamedReference::new(item, SmolStr::new_static("max-lines")).into(), N);

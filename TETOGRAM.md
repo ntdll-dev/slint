@@ -14,3 +14,4 @@ This is a fork of [Slint](https://github.com/slint-ui/slint) used by
 
 - `core: underline StyledText links only under the mouse`
 - `core: StyledText overflow and wrap properties`
+- `core: StyledText trailing box (room for the time of a message)`

@@ -144,6 +144,7 @@ mod selection;
 mod shaping;
 #[cfg(test)]
 mod tests;
+mod trailing_box;
 
 pub use cache::TextLayoutCache;
 pub use draw::{GlyphRenderer, RectangleBorder};
@@ -695,7 +696,8 @@ fn text_content_widths_impl(
     // Reads them before borrowing the font context; see `shape_paragraphs`.
     let compute = || {
         let layout_builder =
-            shaping::content_widths_builder(text_item.font_request(item_rc), scale_factor);
+            shaping::content_widths_builder(text_item.font_request(item_rc), scale_factor)
+                .with_trailing_box(trailing_box::trailing_box(text_item));
         let text = text_item.text();
         let line_limit = text_item.line_limit();
 

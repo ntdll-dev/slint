@@ -1288,6 +1288,16 @@ fn build(l: &mut Loader) {
         /// Tetogram: how the text wraps if it is too wide to fit in the width of the element.
         /// \default word-wrap
         in property <TextWrap> wrap: TextWrap.word_wrap;
+        /// Tetogram: the width of the room kept free after the last character, for something
+        /// drawn over the text there, such as the time of a chat message. The text wraps around
+        /// it like around a word: when the last line has no room for it, it takes a line of its
+        /// own and the text grows by that line. Zero keeps no room.
+        /// \default 0
+        in property <length> trailing-width;
+        /// Tetogram: the height of the room kept after the last character, its bottom on the
+        /// bottom of the line. Zero means the height of a line of the default font.
+        /// \default 0
+        in property <length> trailing-height;
         /// The styled text rendered, using CommonMark markup with additional HTML tags for styling.
         /// \default ""
         in property <styled-text> text;

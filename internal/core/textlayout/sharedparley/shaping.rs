@@ -40,6 +40,9 @@ pub(super) struct LayoutWithoutLineBreaksBuilder {
     /// When false, overlong words are not broken up. Only used to measure the
     /// min-content width (the longest word), never to lay text out for display.
     overflow_wrap_anywhere: bool,
+    /// Tetogram: the room kept after the last character, in physical pixels.
+    /// See [`super::trailing_box`].
+    trailing_box: Option<PhysicalSize>,
 }
 
 impl LayoutWithoutLineBreaksBuilder {
@@ -63,7 +66,14 @@ impl LayoutWithoutLineBreaksBuilder {
             scale_factor,
             pixel_size,
             overflow_wrap_anywhere: true,
+            trailing_box: None,
         }
+    }
+
+    /// Tetogram: keeps `size` (logical pixels) free after the last character of the text.
+    pub(super) fn with_trailing_box(mut self, size: Option<LogicalSize>) -> Self {
+        self.trailing_box = size.map(|size| size * self.scale_factor);
+        self
     }
 
     fn ranged_builder<'a>(
@@ -173,10 +183,33 @@ impl LayoutWithoutLineBreaksBuilder {
         formatting: impl IntoIterator<Item = i_slint_common::styled_text::FormattedSpan>,
         link_color: Option<Color>,
     ) -> parley::Layout<Brush> {
+        self.build_paragraph(font_context, text, formatting, link_color, false)
+    }
+
+    /// Like [`Self::build`]; `last` adds the trailing box (Tetogram) to the last paragraph.
+    fn build_paragraph(
+        &self,
+        font_context: &mut FontContext,
+        text: &str,
+        formatting: impl IntoIterator<Item = i_slint_common::styled_text::FormattedSpan>,
+        link_color: Option<Color>,
+        last: bool,
+    ) -> parley::Layout<Brush> {
         use i_slint_common::styled_text::Style;
 
         LAYOUT_CONTEXT.with_borrow_mut(|layout_ctx| {
+            let trailing_box = self.trailing_box.filter(|_| last).map(|size| {
+                let line_height = self.font_request.as_ref().and_then(|font_request| {
+                    line_height_ratio(font_context, font_request, self.line_height_factor)
+                });
+                let line_height =
+                    line_height.map(|ratio| ratio * (self.pixel_size * self.scale_factor).get());
+                super::trailing_box::inline_box(text, size, line_height)
+            });
             let mut builder = self.ranged_builder(layout_ctx, font_context, text);
+            if let Some(trailing_box) = trailing_box {
+                builder.push_inline_box(trailing_box);
+            }
 
             // filter empty ranges otherwise parley will panic on assert
             for span in formatting.into_iter().filter(|s| !s.range.is_empty()) {
@@ -277,46 +310,48 @@ pub(super) fn create_text_paragraphs(
     text: PlainOrStyledText,
     link_color: Color,
 ) -> Vec<TextParagraph> {
-    let paragraph_from_text =
-        |font_context: &mut FontContext,
-         text: &str,
-         range: std::ops::Range<usize>,
-         formatting: Vec<i_slint_common::styled_text::FormattedSpan>,
-         links: Vec<(std::ops::Range<usize>, std::string::String)>| {
-            let code_ranges: alloc::vec::Vec<Range<usize>> = formatting
-                .iter()
-                .filter(|s| matches!(s.style, i_slint_common::styled_text::Style::Code))
-                .map(|s| s.range.clone())
-                .collect();
+    let paragraph_from_text = |font_context: &mut FontContext,
+                               text: &str,
+                               range: std::ops::Range<usize>,
+                               formatting: Vec<i_slint_common::styled_text::FormattedSpan>,
+                               links: Vec<(std::ops::Range<usize>, std::string::String)>,
+                               last: bool| {
+        let code_ranges: alloc::vec::Vec<Range<usize>> = formatting
+            .iter()
+            .filter(|s| matches!(s.style, i_slint_common::styled_text::Style::Code))
+            .map(|s| s.range.clone())
+            .collect();
 
-            let control_characters = text
-                .char_indices()
-                .filter_map(|(index, c)| c.is_control().then_some(index))
-                .collect();
+        let control_characters =
+            text.char_indices().filter_map(|(index, c)| c.is_control().then_some(index)).collect();
 
-            let layout = layout_builder.build(font_context, text, formatting, Some(link_color));
+        let layout =
+            layout_builder.build_paragraph(font_context, text, formatting, Some(link_color), last);
 
-            TextParagraph {
-                range,
-                y: PhysicalLength::default(),
-                layout,
-                links,
-                code_ranges,
-                control_characters,
-            }
-        };
+        TextParagraph {
+            range,
+            y: PhysicalLength::default(),
+            layout,
+            links,
+            code_ranges,
+            control_characters,
+        }
+    };
 
     let mut paragraphs = Vec::with_capacity(1);
 
     match text {
         PlainOrStyledText::Plain(ref text) => {
-            for range in paragraph_ranges(text) {
+            let mut ranges = paragraph_ranges(text).peekable();
+            while let Some(range) = ranges.next() {
+                let last = ranges.peek().is_none();
                 paragraphs.push(paragraph_from_text(
                     font_context,
                     &text[range.clone()],
                     range,
                     Default::default(),
                     Default::default(),
+                    last,
                 ));
             }
         }
@@ -324,13 +359,17 @@ pub(super) fn create_text_paragraphs(
             // Offsets into the text as `styled_text::get_raw_text` joins it, which a selection's
             // offsets index.
             let ranges: Vec<_> = crate::styled_text::raw_text_ranges(&rich_text).collect();
-            for (paragraph, range) in rich_text.paragraphs.into_iter().zip(ranges) {
+            let count = ranges.len();
+            for (index, (paragraph, range)) in
+                rich_text.paragraphs.into_iter().zip(ranges).enumerate()
+            {
                 paragraphs.push(paragraph_from_text(
                     font_context,
                     &paragraph.text,
                     range,
                     paragraph.formatting,
                     paragraph.links,
+                    index + 1 == count,
                 ));
             }
         }
@@ -356,6 +395,7 @@ pub(super) fn shaping_builder(
         (!stroke_brush.is_transparent()).then_some(stroke_style),
         scale_factor,
     )
+    .with_trailing_box(super::trailing_box::trailing_box(text))
 }
 
 /// The builder for measuring content widths, without an item to derive one from.

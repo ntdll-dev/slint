@@ -555,6 +555,12 @@ pub trait RenderString: HasFont {
     fn measures_width_only(self: Pin<&Self>) -> bool {
         false
     }
+    /// Tetogram: the room to keep free after the last character (`trailing-width` and
+    /// `trailing-height` of a `StyledText`). A zero height means the height of a line.
+    /// Like `stroke`, it's baked into the shaped paragraphs.
+    fn trailing_box(self: Pin<&Self>) -> Option<LogicalSize> {
+        None
+    }
 }
 
 /// Maps a `line-height-factor` property value to [`RenderString::line_height_factor`].
@@ -594,6 +600,9 @@ impl RenderString for TextForWidth<'_> {
     }
     fn measures_width_only(self: Pin<&Self>) -> bool {
         true
+    }
+    fn trailing_box(self: Pin<&Self>) -> Option<LogicalSize> {
+        self.0.trailing_box()
     }
 }
 

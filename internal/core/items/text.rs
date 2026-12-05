@@ -252,6 +252,9 @@ pub struct StyledTextItem {
     /// Tetogram: `overflow` and `wrap`, as for `Text`.
     pub overflow: Property<TextOverflow>,
     pub wrap: Property<TextWrap>,
+    /// Tetogram: the room kept free after the last character (`updateSkipBlock`).
+    pub trailing_width: Property<LogicalLength>,
+    pub trailing_height: Property<LogicalLength>,
     pub link_clicked: Callback<StringArg>,
     pub link_color: Property<Color>,
     pub selectable: Property<bool>,
@@ -556,6 +559,13 @@ impl RenderString for StyledTextItem {
 
     fn link_color(self: Pin<&Self>) -> Color {
         self.link_color()
+    }
+
+    fn trailing_box(self: Pin<&Self>) -> Option<LogicalSize> {
+        let width = self.trailing_width();
+        (width.get() > 0 as Coord).then(|| {
+            LogicalSize::from_lengths(width, self.trailing_height().max(Default::default()))
+        })
     }
 }
 
