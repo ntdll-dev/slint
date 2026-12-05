@@ -1,0 +1,15 @@
+# Slint fork for Tetogram
+
+This is a fork of [Slint](https://github.com/slint-ui/slint) used by
+[Tetogram](https://github.com/ntdll-dev/tetogram), an unofficial Telegram client.
+
+- `master` = a Slint release tag plus Tetogram commits on top (one change per commit).
+- Changes are made for Tetogram only and are not sent upstream.
+- **Licence of the Tetogram changes:** every commit added in this fork on top of the Slint release
+  tag is licensed under **GPL-3.0-only**. Slint's own files keep their original licensing
+  (GPL-3.0-only OR LicenseRef-Slint-Royalty-free-2.0 OR LicenseRef-Slint-Software-3.0); as a whole,
+  this fork is used and distributed under GPL-3.0-only.
+
+## Changes on top of v1.19.1
+
+- `core: underline StyledText links only under the mouse`
