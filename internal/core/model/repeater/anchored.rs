@@ -664,7 +664,10 @@ impl AnchoredState {
 
         self.start_requested_flight(ops, layout_state, row_count, &config, &mut outcome);
 
-        // Content growing at the end while stuck to it: scroll to the new end smoothly.
+        // Content growing at the end while stuck to it: scroll to the new end smoothly, from
+        // where the view was. The new rows are only measured below: the flight starts from the
+        // estimated growth, and the measuring loop moves its start to keep the view in place.
+        let mut growth_from = None;
         if !first_pass
             && !user_moved
             && self.appended
@@ -673,9 +676,9 @@ impl AnchoredState {
             && let Some(Anchor::End { offset }) = self.anchor
         {
             let old_view_top = old_end + offset;
-            // The rows were measured when they are laid out below; estimate the growth now.
             let growth = self.max_view_top() - old_view_top;
             if growth > EPSILON {
+                growth_from = Some(old_view_top);
                 self.anchor = Some(Anchor::End { offset: -growth });
                 self.flight = Some(Flight {
                     target: FlightTarget::End,
@@ -688,10 +691,15 @@ impl AnchoredState {
         }
         self.appended = false;
 
-        // Lay out the rows around the viewport until their heights settle.
+        // Lay out the rows around the viewport until their heights settle. Each row gets the
+        // `y` it keeps if the heights don't change, so that a pass that changes nothing sets
+        // nothing (and bindings to the `y` of the rows aren't evaluated again).
         let extent = config.cache_extent.max(0.);
         let mut range = 0..0;
         for _ in 0..4 {
+            if let Some(old_view_top) = growth_from {
+                self.restart_end_growth(old_view_top);
+            }
             self.advance_flight(now);
             let view_top = self.clamped_view_top(props);
             let first = self.row_at(view_top - extent);
@@ -700,17 +708,19 @@ impl AnchoredState {
             range = first..last + 1;
             outcome.created |= set_instance_range(ops, layout_state, range.clone());
             let mut heights_changed = false;
+            let mut y = (self.row_top(range.start) - view_top) as Coord;
             for (i, row) in range.clone().enumerate() {
                 outcome.created |= ops.ensure_updated(i, row);
-                let mut y = 0 as Coord;
-                ops.listview_layout(i, &mut y);
-                heights_changed |= self.heights.set(row, y as f32);
+                heights_changed |= self.heights.set(row, lay_out_row(ops, i, &mut y));
             }
             if !heights_changed {
                 break;
             }
             outcome.geometry_changed = true;
             self.update_content_geometry(&config);
+        }
+        if let Some(old_view_top) = growth_from {
+            self.restart_end_growth(old_view_top);
         }
 
         // Position the rows relative to the viewport.
@@ -769,10 +779,11 @@ impl AnchoredState {
     }
 
     /// The viewport's top edge from the anchor, in the content.
-    /// While a physics animation drives `content-y`, it may overshoot (bounce).
+    /// While a physics animation (or a binding) drives `content-y`, it may overshoot (bounce).
+    /// A two-way binding of `content-y` to another property doesn't drive it.
     fn clamped_view_top(&self, props: &dyn ListViewProperties) -> f32 {
         let view_top = self.view_top_for(self.anchor.unwrap_or(Anchor::End { offset: 0. }));
-        if props.content_y_has_binding() {
+        if props.content_y_driven_by_binding() {
             view_top
         } else {
             view_top.clamp(0., self.max_view_top())
@@ -893,12 +904,32 @@ impl AnchoredState {
             0
         };
         outcome.created |= ops.ensure_updated(index, row);
-        let mut y = 0 as Coord;
-        ops.listview_layout(index, &mut y);
-        if self.heights.set(row, y as f32) {
+        // Where the row is now, rather than at 0 and then back.
+        let view_top = self.anchor.map_or(0., |anchor| self.view_top_for(anchor));
+        let mut y = (self.row_top(row) - view_top) as Coord;
+        let height = lay_out_row(ops, index, &mut y);
+        if self.heights.set(row, height) {
             outcome.geometry_changed = true;
         }
-        y as f32
+        height
+    }
+
+    /// Moves the start of the flight of `end-growth-duration`, which starts in this pass, to
+    /// keep the viewport's top edge at `old_view_top` with the heights measured so far.
+    fn restart_end_growth(&mut self, old_view_top: f32) {
+        let from = (old_view_top - self.max_view_top()).min(0.);
+        match &mut self.flight {
+            Some(flight) if flight.target == FlightTarget::End && from < -EPSILON => {
+                flight.from = from;
+                self.anchor = Some(Anchor::End { offset: from });
+            }
+            // No growth after all.
+            Some(Flight { target: FlightTarget::End, .. }) => {
+                self.flight = None;
+                self.anchor = Some(Anchor::End { offset: 0. });
+            }
+            _ => {}
+        }
     }
 
     /// The viewport's top edge that `target` asks for, with the current heights.
@@ -935,6 +966,14 @@ impl AnchoredState {
         }
         self.anchor = Some(self.target_anchor(target, distance));
     }
+}
+
+/// Sets the `y` of the instance `index` and advances `y` past it. Returns the row's height,
+/// read from the row rather than as a difference of `y`s, which would round.
+fn lay_out_row(ops: &mut impl RepeaterInstanceOps, index: usize, y: &mut Coord) -> f32 {
+    let top = *y;
+    ops.listview_layout(index, y);
+    ops.height(index).unwrap_or(*y - top) as f32
 }
 
 /// Makes the instances cover exactly `range` of the rows, keeping the ones already there.

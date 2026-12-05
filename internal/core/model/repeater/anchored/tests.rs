@@ -16,6 +16,8 @@ struct FakeOps {
     instances: Vec<Option<usize>>,
     /// The `y` that the last `listview_layout` gave each row.
     positions: RefCell<BTreeMap<usize, f32>>,
+    /// How many times `listview_layout` gave a row another `y` than the last time.
+    moves: Cell<usize>,
     created: usize,
 }
 
@@ -39,7 +41,9 @@ impl RepeaterInstanceOps for FakeOps {
     }
     fn listview_layout(&self, instance_idx: usize, y: &mut Coord) -> Coord {
         let row = self.instances[instance_idx].unwrap();
-        self.positions.borrow_mut().insert(row, *y as f32);
+        if self.positions.borrow_mut().insert(row, *y as f32) != Some(*y as f32) {
+            self.moves.set(self.moves.get() + 1);
+        }
         *y += self.heights[row] as Coord;
         100 as Coord
     }
@@ -734,4 +738,111 @@ fn an_empty_model_keeps_stick_to_end() {
     h.insert(0, &[50.; 20]);
     h.pass();
     assert_close(h.content_y(), -(1000. - VIEWPORT));
+}
+
+#[test]
+fn a_pass_that_changes_nothing_doesnt_move_the_rows() {
+    let mut h = Harness::new(varied_rows(200), true);
+    h.pass();
+    h.ops.moves.set(0);
+    h.pass();
+    assert_eq!(h.ops.moves.get(), 0);
+
+    // A row growing below the top of the viewport moves only the rows after it, once each.
+    let mut h = Harness::new(varied_rows(200), false);
+    h.user_scroll(2000.);
+    h.pass();
+    h.pass();
+    let rows = h.instantiated();
+    let grown = rows.start + rows.len() / 2;
+    h.set_height(grown, h.ops.heights[grown] + 40.);
+    h.ops.moves.set(0);
+    h.pass();
+    assert_eq!(h.instantiated().start, rows.start);
+    assert_eq!(h.ops.moves.get(), h.instantiated().end - grown - 1);
+    h.assert_contiguous();
+}
+
+#[test]
+fn rows_added_at_the_end_slide_in_from_where_the_view_was_whatever_the_estimate() {
+    // Unmeasured rows count as 50; the new row is 86 high.
+    let mut h = Harness::with_estimate(rows(100, 50.), true, 50.);
+    h.config().end_growth_duration = 150;
+    h.insert(100, &[86.]);
+    h.pass();
+    // The first frame shows what was shown before, not 36 px (86 - 50) further.
+    assert_close(h.content_y(), -4500.);
+    let positions = h.settle();
+    assert_close(h.content_y(), -(5086. - VIEWPORT));
+    assert!(positions.windows(2).all(|pair| pair[1] <= pair[0] + 0.01), "{positions:?}");
+    assert!(h.stuck());
+
+    // A new row lower than the estimate.
+    h.insert(101, &[20.]);
+    h.pass();
+    assert_close(h.content_y(), -(5086. - VIEWPORT));
+    h.settle();
+    assert_close(h.content_y(), -(5106. - VIEWPORT));
+}
+
+/// `content-y` as the generated code passes it: a property, here linked with `<=>` to another.
+fn two_way_linked_content_y(
+    other_binding: bool,
+) -> (Pin<Box<Property<LogicalLength>>>, Pin<Box<Property<LogicalLength>>>) {
+    let content_y = Box::pin(Property::new(LogicalLength::default()));
+    let other = Box::pin(Property::new(LogicalLength::default()));
+    Property::link_two_way(content_y.as_ref(), other.as_ref());
+    if other_binding {
+        other.as_ref().set_binding(|| LogicalLength::new(100 as Coord));
+    }
+    (content_y, other)
+}
+
+#[test]
+fn a_two_way_binding_of_content_y_doesnt_turn_off_the_bounds() {
+    let (content_y, other) = two_way_linked_content_y(false);
+    assert!(content_y.has_binding());
+    let props = TypedListViewProps {
+        content_width: None,
+        content_height: None,
+        content_y: content_y.as_ref(),
+    };
+    assert!(!props.content_y_driven_by_binding());
+
+    let mut ops = FakeOps { heights: rows(100, 50.), ..Default::default() };
+    let mut layout_state = RepeaterLayoutState::default();
+    let mut state = AnchoredState::default();
+    let anchored = FakeAnchoredProps {
+        stick_to_end: Cell::new(true),
+        config: RefCell::new(AnchoredListViewConfig {
+            can_stick: true,
+            stick_threshold: 24.,
+            cache_extent: 100.,
+            ..Default::default()
+        }),
+    };
+    let mut pass = |ops: &mut FakeOps| {
+        state.layout(ops, &mut layout_state, 100, &props, &anchored, 300., VIEWPORT, 1000)
+    };
+    pass(&mut ops);
+    // At the end.
+    assert_close(other.as_ref().get().get() as f32, -(5000. - VIEWPORT));
+    // Scrolled past the start through the other property: back at the start.
+    other.as_ref().set(LogicalLength::new(300 as Coord));
+    pass(&mut ops);
+    assert_close(other.as_ref().get().get() as f32, 0.);
+    assert_close(ops.positions.borrow()[&0], 0.);
+    // And past the end.
+    other.as_ref().set(LogicalLength::new(-6000 as Coord));
+    pass(&mut ops);
+    assert_close(content_y.as_ref().get().get() as f32, -(5000. - VIEWPORT));
+
+    // A binding (or an animation) on the other side drives `content-y`.
+    let (content_y, _other) = two_way_linked_content_y(true);
+    let props = TypedListViewProps {
+        content_width: None,
+        content_height: None,
+        content_y: content_y.as_ref(),
+    };
+    assert!(props.content_y_driven_by_binding());
 }

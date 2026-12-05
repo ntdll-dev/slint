@@ -19,3 +19,4 @@ This is a fork of [Slint](https://github.com/slint-ui/slint) used by
 - `core: AnchoredListView layout (row heights, anchor, stick to end, scroll to a row)`
 - `compiler: AnchoredListView widget`
 - `tests: AnchoredListView scenarios`
+- `core: AnchoredListView fixes (a two-way content-y keeps the bounds, rows measured in place, end growth after measuring)`

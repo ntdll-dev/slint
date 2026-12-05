@@ -44,6 +44,16 @@ impl<T: PartialEq + Clone + 'static> Property<T> {
         self.with_common_property(|c: &Pin<Rc<Property<T>>>| c.clone())
     }
 
+    /// Tetogram: whether the property has a binding other than plain two-way links: following
+    /// `<=>` to the property that holds the value, whether that one has a binding (an expression,
+    /// an animation). A property that is only linked to others has none.
+    pub fn has_binding_beyond_two_way_links(self: Pin<&Self>) -> bool {
+        match self.check_common_property() {
+            Some(common) => common.as_ref().has_binding_beyond_two_way_links(),
+            None => self.has_binding(),
+        }
+    }
+
     /// If the property is linked through a mapping to a common property of type `U`,
     /// return that common property
     #[cfg_attr(not(feature = "rtti"), allow(dead_code))]

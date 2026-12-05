@@ -224,6 +224,12 @@ pub trait ListViewProperties {
     fn content_y_get_internal(&self) -> LogicalLength;
     fn content_y_set(&self, value: LogicalLength);
     fn content_y_has_binding(&self) -> bool;
+    /// Tetogram: like [`Self::content_y_has_binding`], but a two-way binding (`<=>`) only counts
+    /// if what it links `content-y` to has a binding (an animation, an expression). A two-way
+    /// binding of the user is just another name for the property, not something that drives it.
+    fn content_y_driven_by_binding(&self) -> bool {
+        self.content_y_has_binding()
+    }
     /// True when the ListView computes `content-height` from the rows; false
     /// when the user explicitly sets it, so it doesn't track the rows and the
     /// past-the-end seek heuristic must not rely on it.
@@ -255,6 +261,9 @@ impl ListViewProperties for TypedListViewProps<'_> {
     }
     fn content_y_has_binding(&self) -> bool {
         self.content_y.has_binding()
+    }
+    fn content_y_driven_by_binding(&self) -> bool {
+        self.content_y.has_binding_beyond_two_way_links()
     }
     fn computes_content_height(&self) -> bool {
         self.content_height.is_some()

@@ -1,0 +1,70 @@
+// Copyright © Tetogram contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
+// Tetogram: `content-y` of an AnchoredListView linked with `<=>` to a property of the window
+// from a conditional component (a link that stays at run time) keeps the list in its bounds and
+// at its anchor: the link is just another name for the property, not a binding that drives it.
+
+//ignore: cpp,js,pyi
+
+import { AnchoredListView } from "std-widgets.slint";
+
+component Panel {
+    in property <int> count;
+    in-out property <length> list-y <=> list.content-y;
+
+    list := AnchoredListView {
+        width: 300px;
+        height: 300px;
+        for i in root.count: Rectangle {
+            height: 50px;
+        }
+    }
+}
+
+export component TestCase inherits Window {
+    width: 300px;
+    height: 300px;
+
+    in property <int> count: 40;
+    in property <bool> shown: true;
+    in-out property <length> list-y;
+
+    if root.shown: Panel {
+        count: root.count;
+        list-y <=> root.list-y;
+    }
+
+    out property <bool> test: root.list-y == -1700px;
+}
+
+/*
+```rust
+let instance = TestCase::new().unwrap();
+let window = instance.window();
+let frame = || {
+    slint_testing::mock_elapsed_time(16);
+    window.dispatch_event(slint::platform::WindowEvent::PointerMoved {
+        position: slint::LogicalPosition::new(-10., -10.),
+    });
+};
+frame();
+// Opens stuck to the end (40 rows of 50px in 300px).
+assert_eq!(instance.get_list_y(), -1700.);
+
+// Moved past the start through the link: back in the bounds.
+instance.set_list_y(200.);
+frame();
+assert_eq!(instance.get_list_y(), 0.);
+
+// Past the end.
+instance.set_list_y(-5000.);
+frame();
+assert_eq!(instance.get_list_y(), -1700.);
+
+// Rows added at the end follow, like without the link.
+instance.set_count(42);
+frame();
+assert_eq!(instance.get_list_y(), -1800.);
+```
+*/
