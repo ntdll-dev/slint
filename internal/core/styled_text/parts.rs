@@ -8,12 +8,12 @@
 //! it; here the ranges index the text as given, and the offsets of the result
 //! ([`super::get_raw_text`], selections) are the text's own.
 
-use super::StyledText;
+use super::{StyledText, StyledTextImage};
 use crate::{Color, SharedString};
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::ops::Range;
-use i_slint_common::styled_text::{FormattedSpan, Style, StyledTextParagraph};
+use i_slint_common::styled_text::{FormattedSpan, InlineObject, Style, StyledTextParagraph};
 
 /// A style of a range of a [`StyledText`] made with [`StyledText::from_parts`].
 #[derive(Clone, Debug, PartialEq)]
@@ -31,6 +31,10 @@ pub enum StyledTextStyle {
     Underline,
     /// Drawn in this color.
     Color(Color),
+    /// Drawn as this image instead of its characters, which stay in the text (they are what
+    /// copying the range gives). Images don't overlap: of overlapping image ranges, the first
+    /// one given stays.
+    Image(StyledTextImage),
 }
 
 impl From<&StyledTextStyle> for Style {
@@ -42,6 +46,7 @@ impl From<&StyledTextStyle> for Style {
             StyledTextStyle::Code => Style::Code,
             StyledTextStyle::Underline => Style::Underline,
             StyledTextStyle::Color(color) => Style::Color(color.as_argb_encoded()),
+            StyledTextStyle::Image(image) => Style::Inline(InlineObject::new(image.clone())),
         }
     }
 }
@@ -59,11 +64,12 @@ impl StyledText {
         styles: &[(Range<usize>, StyledTextStyle)],
         links: &[(Range<usize>, S)],
     ) -> Self {
-        let styles: Vec<(Range<usize>, Style)> = styles
+        let mut styles: Vec<(Range<usize>, Style)> = styles
             .iter()
             .map(|(range, style)| (clamp_range(text, range), style.into()))
             .filter(|(range, _)| !range.is_empty())
             .collect();
+        drop_overlapping_images(&mut styles);
         let links: Vec<(Range<usize>, &str)> = links
             .iter()
             .map(|(range, link)| (clamp_range(text, range), link.as_ref()))
@@ -107,6 +113,21 @@ impl StyledText {
     pub fn raw_text(&self) -> SharedString {
         super::get_raw_text(self).as_ref().into()
     }
+}
+
+/// Keeps the first of image ranges that overlap: one place can't show two images.
+fn drop_overlapping_images(styles: &mut Vec<(Range<usize>, Style)>) {
+    let mut taken: Vec<Range<usize>> = Vec::new();
+    styles.retain(|(range, style)| {
+        if !matches!(style, Style::Inline(_)) {
+            return true;
+        }
+        if taken.iter().any(|other| other.start < range.end && range.start < other.end) {
+            return false;
+        }
+        taken.push(range.clone());
+        true
+    });
 }
 
 /// `range` cut to `text` and widened to character boundaries.

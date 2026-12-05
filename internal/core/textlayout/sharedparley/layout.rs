@@ -493,11 +493,12 @@ impl Layout {
             });
             return (end.unwrap_or(0), crate::items::TextCursorAffinity::PreviousCharacter);
         };
-        let cursor = parley::editing::Cursor::from_point(
-            &paragraph.layout,
-            pos.x,
-            (pos.y_length() - self.y_offset - paragraph.y).get(),
-        );
+        let y = (pos.y_length() - self.y_offset - paragraph.y).get();
+        // Tetogram: an image in place of text hits the ends of its text.
+        if let Some((offset, affinity)) = paragraph.inline_image_hit(pos.x, y) {
+            return (paragraph.range.start + offset, affinity);
+        }
+        let cursor = parley::editing::Cursor::from_point(&paragraph.layout, pos.x, y);
         (paragraph.range.start + cursor.index(), cursor.affinity().into())
     }
 
@@ -579,15 +580,38 @@ impl Layout {
                 .find_map(|run| run.positioned_glyphs().find(|glyph| cut.keeps(glyph)))
                 .map_or(content_right, |glyph| glyph.x)
                 .max(content_left);
-            let run = runs().position(|run| run.offset() + run.advance() > ellipsis_end);
+            // Tetogram: not in the run of an image's characters, which isn't drawn.
+            let run = runs().position(|run| {
+                run.offset() + run.advance() > ellipsis_end
+                    && !super::inline_images::is_hidden_run(&run.run())
+            });
             (ellipsis_end - ellipsis_advance, run.unwrap_or(runs().count().saturating_sub(1)))
         } else {
             let ellipsis_start = runs()
                 .find_map(|run| run.positioned_glyphs().find(|glyph| !cut.keeps(glyph)))
                 .map_or(content_right, |glyph| glyph.x)
                 .min(content_right);
-            let run = runs().take_while(|run| run.offset() < ellipsis_start).count();
-            (ellipsis_start, run.saturating_sub(1))
+            // Tetogram: an image that is cut off, before its characters, ends the line instead.
+            let ellipsis_start = line
+                .items()
+                .find_map(|item| match item {
+                    parley::PositionedLayoutItem::InlineBox(inline_box)
+                        if super::inline_images::is_image_box(inline_box.id)
+                            && !cut.keeps_box(inline_box.x, inline_box.x + inline_box.width) =>
+                    {
+                        Some(inline_box.x)
+                    }
+                    _ => None,
+                })
+                .map_or(ellipsis_start, |x| x.min(ellipsis_start));
+            // Tetogram: not in the run of an image's characters, which isn't drawn.
+            let run = runs()
+                .enumerate()
+                .take_while(|(_, run)| run.offset() < ellipsis_start)
+                .filter(|(_, run)| !super::inline_images::is_hidden_run(&run.run()))
+                .last()
+                .map_or(0, |(index, _)| index);
+            (ellipsis_start, run)
         };
         let run = runs().nth(ellipsis_run)?;
 
@@ -628,9 +652,23 @@ impl GlyphCut {
             glyph.x + glyph.advance + self.ellipsis_advance <= self.max_width
         }
     }
+
+    /// Tetogram: like [`Self::keeps`], for an inline box from `left` to `right`.
+    fn keeps_box(&self, left: f32, right: f32) -> bool {
+        if self.is_rtl {
+            left - self.ellipsis_advance >= 0.
+        } else {
+            right + self.ellipsis_advance <= self.max_width
+        }
+    }
 }
 
 impl LineElision {
+    /// Tetogram: whether an inline box from `left` to `right` isn't cut off.
+    pub(super) fn keeps_box(&self, left: f32, right: f32) -> bool {
+        self.cut.keeps_box(left, right)
+    }
+
     /// Returns the glyphs of `glyph_run` that aren't cut off.
     pub(super) fn glyphs<'a>(
         &'a self,

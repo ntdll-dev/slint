@@ -20,3 +20,4 @@ This is a fork of [Slint](https://github.com/slint-ui/slint) used by
 - `compiler: AnchoredListView widget`
 - `tests: AnchoredListView scenarios`
 - `core: AnchoredListView fixes (a two-way content-y keeps the bounds, rows measured in place, end growth after measuring)`
+- `core: images inside StyledText (StyledTextStyle::Image, drawn by femtovg, skia and software)`

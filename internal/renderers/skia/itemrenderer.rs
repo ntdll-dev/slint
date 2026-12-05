@@ -1332,6 +1332,40 @@ impl GlyphRenderer for SkiaItemRenderer<'_> {
             self.canvas.draw_rrect(rrect, &stroke_paint);
         }
     }
+
+    // Tetogram: an image inside a `StyledText`, scaled to the rectangle.
+    fn draw_inline_image(
+        &mut self,
+        image: &i_slint_core::graphics::Image,
+        physical_rect: PhysicalRect,
+    ) {
+        if physical_rect.is_empty() {
+            return;
+        }
+        let scale_factor = self.scale_factor;
+        let Some(skia_image) = super::cached_image::as_skia_image(
+            image.clone(),
+            &|| physical_rect.size / scale_factor,
+            ImageFit::Fill,
+            scale_factor,
+            1.,
+            self.canvas,
+            self.surface,
+        ) else {
+            return;
+        };
+        let sampling = skia_safe::SamplingOptions::new(
+            skia_safe::FilterMode::Linear,
+            skia_safe::MipmapMode::Linear,
+        );
+        self.canvas.draw_image_rect_with_sampling_options(
+            skia_image,
+            None,
+            to_skia_rect(&physical_rect),
+            sampling,
+            &self.default_paint().unwrap_or_default(),
+        );
+    }
 }
 
 pub fn from_skia_rect(rect: &skia_safe::Rect) -> PhysicalRect {

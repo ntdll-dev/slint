@@ -1,0 +1,103 @@
+// Copyright © Tetogram contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
+// Tetogram: images in a `StyledText` made with `StyledText::from_parts`, in place of ranges of
+// its text (emoji): the text is laid out around them, and selecting and copying give the
+// characters they replace.
+
+//ignore: cpp,js,pyi
+
+import "../../../demos/printerdemo/ui/fonts/Inter-24pt-Regular.ttf";
+
+export component TestCase inherits Window {
+    width: 400px;
+    height: 300px;
+    default-font-family: "Inter 24pt";
+    default-font-size: 14px;
+
+    in property <styled-text> plain-text: @markdown("ab  cd");
+    in property <styled-text> image-text: @markdown("ab  cd");
+    // Many images in a narrow item.
+    in property <styled-text> many-text: @markdown("ab");
+
+    plain := StyledText {
+        text: root.plain-text;
+    }
+    st := StyledText {
+        x: 0;
+        y: 50px;
+        text: root.image-text;
+        selectable: true;
+    }
+    many := StyledText {
+        x: 0;
+        y: 100px;
+        width: 100px;
+        text: root.many-text;
+    }
+    one-line := StyledText {
+        text: @markdown("ab");
+    }
+
+    out property <length> plain-width: plain.preferred-width;
+    out property <length> image-width: st.preferred-width;
+    out property <length> line-height: one-line.preferred-height;
+    out property <length> many-height: many.preferred-height;
+
+    // `copy()` puts the selection on the clipboard; paste it here to read it back.
+    pasted := TextInput {
+        x: 200px;
+        y: 250px;
+        width: 180px;
+        height: 30px;
+    }
+
+    public function copy-selection() -> string {
+        st.copy();
+        pasted.text = "";
+        pasted.paste();
+        return pasted.text;
+    }
+    public function select-all() {
+        st.select-all();
+    }
+    public function select(anchor: int, focus: int) {
+        st.set-selection-offsets(anchor, focus);
+    }
+
+    out property <bool> test: plain.preferred-width == st.preferred-width;
+}
+
+/*
+```rust
+use slint::{Image, Rgba8Pixel, SharedPixelBuffer, StyledText, StyledTextImage, StyledTextStyle};
+
+let instance = TestCase::new().unwrap();
+let no_links: &[(std::ops::Range<usize>, &str)] = &[];
+let emoji = || {
+    let image = Image::from_rgba8(SharedPixelBuffer::<Rgba8Pixel>::new(4, 4));
+    StyledTextStyle::Image(StyledTextImage::new(image, 18., 18.).with_descent(4.))
+};
+
+// "😀" between the words is drawn as an 18 px image and takes no room of its own.
+let text = "ab 😀 cd";
+let emoji_range = text.find('😀').unwrap()..text.find('😀').unwrap() + '😀'.len_utf8();
+instance.set_image_text(StyledText::from_parts(text, &[(emoji_range.clone(), emoji())], no_links));
+let width_difference = instance.get_image_width() - instance.get_plain_width();
+assert!((width_difference - 18.).abs() < 0.5, "{width_difference}");
+
+// Copying gives the emoji.
+instance.invoke_select_all();
+assert_eq!(instance.invoke_copy_selection(), text);
+instance.invoke_select(emoji_range.start as i32, emoji_range.end as i32);
+assert_eq!(instance.invoke_copy_selection(), "😀");
+
+// Ten images in 100 px wrap onto more lines, like characters.
+let many = "😀 😀 😀 😀 😀 😀 😀 😀 😀 😀";
+let styles: Vec<_> =
+    many.match_indices('😀').map(|(start, e)| (start..start + e.len(), emoji())).collect();
+instance.set_many_text(StyledText::from_parts(many, &styles, no_links));
+let lines = instance.get_many_height() / instance.get_line_height();
+assert!(lines > 1.5, "{lines}");
+```
+*/

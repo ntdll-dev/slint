@@ -183,10 +183,11 @@ impl LayoutWithoutLineBreaksBuilder {
         formatting: impl IntoIterator<Item = i_slint_common::styled_text::FormattedSpan>,
         link_color: Option<Color>,
     ) -> parley::Layout<Brush> {
-        self.build_paragraph(font_context, text, formatting, link_color, false)
+        self.build_paragraph(font_context, text, formatting, link_color, false, &[])
     }
 
-    /// Like [`Self::build`]; `last` adds the trailing box (Tetogram) to the last paragraph.
+    /// Like [`Self::build`]; `last` adds the trailing box (Tetogram) to the last paragraph, and
+    /// `images` are drawn in place of their ranges (Tetogram, [`super::inline_images`]).
     fn build_paragraph(
         &self,
         font_context: &mut FontContext,
@@ -194,6 +195,7 @@ impl LayoutWithoutLineBreaksBuilder {
         formatting: impl IntoIterator<Item = i_slint_common::styled_text::FormattedSpan>,
         link_color: Option<Color>,
         last: bool,
+        images: &[super::inline_images::InlineImage],
     ) -> parley::Layout<Brush> {
         use i_slint_common::styled_text::Style;
 
@@ -273,8 +275,11 @@ impl LayoutWithoutLineBreaksBuilder {
                             span.range,
                         );
                     }
+                    // Tetogram: below, after the styles, so that its font size wins.
+                    Style::Inline(_) => {}
                 }
             }
+            super::inline_images::push_images(&mut builder, images, self.scale_factor);
 
             builder.build(text)
         })
@@ -325,8 +330,15 @@ pub(super) fn create_text_paragraphs(
         let control_characters =
             text.char_indices().filter_map(|(index, c)| c.is_control().then_some(index)).collect();
 
-        let layout =
-            layout_builder.build_paragraph(font_context, text, formatting, Some(link_color), last);
+        let inline_images = super::inline_images::images_of(&formatting);
+        let layout = layout_builder.build_paragraph(
+            font_context,
+            text,
+            formatting,
+            Some(link_color),
+            last,
+            &inline_images,
+        );
 
         TextParagraph {
             range,
@@ -335,6 +347,7 @@ pub(super) fn create_text_paragraphs(
             links,
             code_ranges,
             control_characters,
+            inline_images,
         }
     };
 
@@ -467,4 +480,7 @@ pub(super) struct TextParagraph {
     pub(super) code_ranges: std::vec::Vec<Range<usize>>,
     /// Ascending byte offsets of the control characters in the paragraph's text.
     pub(super) control_characters: std::vec::Vec<usize>,
+    /// Tetogram: the images in place of ranges of the text; an image's inline box has its index
+    /// as `id`.
+    pub(super) inline_images: std::vec::Vec<super::inline_images::InlineImage>,
 }

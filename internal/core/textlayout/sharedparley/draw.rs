@@ -84,6 +84,11 @@ pub trait GlyphRenderer: crate::item_rendering::ItemRenderer {
         radius: PhysicalLength,
         border: Option<RectangleBorder<Self::PlatformBrush>>,
     );
+
+    /// Tetogram: draws `image` scaled to `physical_rect` (an image inside a `StyledText`).
+    /// Renderers that can't draw images there leave the place empty.
+    fn draw_inline_image(&mut self, _image: &crate::graphics::Image, _physical_rect: PhysicalRect) {
+    }
 }
 
 /// The vertical extent the renderer clip lets anything be drawn in, as a physical y range in the
@@ -231,6 +236,10 @@ impl TextParagraph {
                             glyph_index += glyph_run.glyphs().count();
                             &control_glyphs[start..glyph_index]
                         };
+                        // Tetogram: the characters of an image, drawn as the image.
+                        if super::inline_images::is_hidden_run(&glyph_run.run()) {
+                            continue;
+                        }
                         let mut run_control_glyphs = run_control_glyphs.iter();
                         let mut is_printable = move |_: &parley::layout::Glyph| {
                             run_control_glyphs.next() != Some(&true)
@@ -294,7 +303,14 @@ impl TextParagraph {
                             );
                         }
                     }
-                    parley::PositionedLayoutItem::InlineBox(_inline_box) => {}
+                    // Tetogram: images in place of text.
+                    parley::PositionedLayoutItem::InlineBox(inline_box) => self.draw_inline_image(
+                        &inline_box,
+                        para_y,
+                        padded_x_range.as_ref(),
+                        |left, right| elision.as_ref().is_none_or(|e| e.keeps_box(left, right)),
+                        item_renderer,
+                    ),
                 };
             }
         }

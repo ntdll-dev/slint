@@ -19,7 +19,13 @@ pub enum Style {
     Underline,
     // ARGB encoded
     Color(u32),
+    /// Tetogram: drawn instead of the characters of the span, which stay in the text.
+    Inline(InlineObject),
 }
+
+// Tetogram: inline objects (images in place of text).
+mod inline_object;
+pub use inline_object::{InlineObject, InlineObjectData};
 
 #[derive(Clone, Debug, PartialEq)]
 /// A style and a text span

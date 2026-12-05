@@ -25,7 +25,7 @@ pub(super) struct SelectionSpan {
     /// Line within that paragraph.
     pub(super) line: usize,
     /// Highlight rectangle in item coordinates, also used for the glyph clip.
-    background: PhysicalRect,
+    pub(super) background: PhysicalRect,
 }
 
 impl SelectionSpan {
@@ -177,6 +177,16 @@ impl Layout {
                 );
                 spans.push(SelectionSpan { paragraph: paragraph_index, line, background });
             });
+            // Tetogram: images that parley's geometry leaves out.
+            super::inline_images::add_selected_images(
+                paragraph,
+                paragraph_index,
+                local_start..local_end,
+                paragraph_top,
+                &snap_x,
+                |line| last_kept.is_none_or(|last_kept| (paragraph_index, line) <= last_kept),
+                &mut spans,
+            );
         }
 
         // Already in this order: paragraphs are visited in order, `geometry_with` walks a

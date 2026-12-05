@@ -3805,6 +3805,27 @@ impl<T: ProcessScene> sharedparley::GlyphRenderer for SceneBuilder<'_, T> {
         self.processor.process_rectangle(&args, clip, &self.rounded_clips);
     }
 
+    // Tetogram: an image inside a `StyledText`, scaled to the rectangle.
+    fn draw_inline_image(
+        &mut self,
+        image: &i_slint_core::graphics::Image,
+        physical_rect: sharedparley::PhysicalRect,
+    ) {
+        let image_inner: &ImageInner = image.into();
+        let Some(mut fit) = i_slint_core::graphics::fit(
+            i_slint_core::items::ImageFit::Fill,
+            physical_rect.size,
+            i_slint_core::graphics::IntRect::from_size(image.size().cast()),
+            self.scale_factor,
+            Default::default(),
+            Default::default(),
+        ) else {
+            return;
+        };
+        fit.offset += physical_rect.origin.to_vector();
+        self.draw_image_impl(image_inner, fit, Color::default());
+    }
+
     fn draw_glyph_run(
         &mut self,
         font: &sharedparley::parley::FontData,

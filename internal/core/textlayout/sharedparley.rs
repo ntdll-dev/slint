@@ -145,6 +145,8 @@ mod shaping;
 #[cfg(test)]
 mod tests;
 mod trailing_box;
+// Tetogram: images in place of text.
+mod inline_images;
 
 pub use cache::TextLayoutCache;
 pub use draw::{GlyphRenderer, RectangleBorder};

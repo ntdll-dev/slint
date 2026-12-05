@@ -1156,6 +1156,49 @@ impl<'a, R: femtovg::Renderer + TextureImporter> GlyphRenderer for GLItemRendere
             canvas.stroke_path(&path, sp);
         }
     }
+
+    // Tetogram: an image inside a `StyledText`, scaled to the rectangle.
+    fn draw_inline_image(
+        &mut self,
+        image: &i_slint_core::graphics::Image,
+        physical_rect: sharedparley::PhysicalRect,
+    ) {
+        if physical_rect.is_empty() {
+            return;
+        }
+        let image_inner: &ImageInner = image.into();
+        // An SVG is rendered at the size it is drawn at.
+        let target_size_for_scalable_source =
+            image_inner.is_svg().then(|| physical_rect.size.ceil().cast());
+        let new_texture = || {
+            Texture::new_from_image(
+                image_inner,
+                &self.canvas,
+                target_size_for_scalable_source,
+                Default::default(),
+                Default::default(),
+            )
+        };
+        let Some(texture) = TextureCacheKey::new(
+            image_inner,
+            target_size_for_scalable_source,
+            Default::default(),
+            Default::default(),
+        )
+        .and_then(|cache_key| {
+            self.texture_cache.borrow_mut().lookup_image_in_cache_or_create(cache_key, new_texture)
+        })
+        .or_else(new_texture) else {
+            return;
+        };
+        let (x, y) = (physical_rect.min_x(), physical_rect.min_y());
+        let (width, height) = (physical_rect.width(), physical_rect.height());
+        let fill_paint =
+            femtovg::Paint::image(texture.id, x, y, width, height, 0.0, 1.0).with_anti_alias(false);
+        let mut path = femtovg::Path::new();
+        path.rect(x, y, width, height);
+        self.canvas.borrow_mut().fill_path(&path, &fill_paint);
+    }
 }
 
 impl<'a, R: femtovg::Renderer + TextureImporter> LayerRenderer<'a> for GLItemRenderer<'a, R> {

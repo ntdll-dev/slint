@@ -4,6 +4,9 @@
 // Tetogram: `StyledText::from_parts`.
 mod parts;
 pub use parts::StyledTextStyle;
+// Tetogram: images in place of ranges of the text.
+mod image;
+pub use image::StyledTextImage;
 
 /// Styled text that has been parsed and separated into paragraphs
 ///
