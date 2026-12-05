@@ -703,6 +703,61 @@ impl TextParagraph {
 }
 
 impl Layout {
+    /// Tetogram: underlines the hovered link, in its own color (links are shaped without an
+    /// underline), like the underline of a decoration in [`TextParagraph::draw_glyph_run`].
+    pub(super) fn draw_link_underline<R: GlyphRenderer>(
+        &self,
+        item_renderer: &mut R,
+        link: &crate::item_rendering::HoveredLink,
+        default_text_color: Color,
+    ) {
+        let Some(paragraph) = self.paragraphs.get(link.paragraph) else { return };
+        let range = &link.range;
+        // A link from an older text no longer there: nothing to underline.
+        if !paragraph.links.iter().any(|(r, _)| r == range) {
+            return;
+        }
+        let para_y = (self.y_offset + paragraph.y).get();
+        let start = parley::editing::Cursor::from_byte_index(
+            &paragraph.layout,
+            range.start,
+            Default::default(),
+        );
+        let end =
+            parley::editing::Cursor::from_byte_index(&paragraph.layout, range.end, Default::default());
+        let mut rects = Vec::new();
+        parley::Selection::new(start, end).geometry_with(&paragraph.layout, |bounding_box, line| {
+            let Some(line) = paragraph.layout.get(line) else { return };
+            let run = line.items().find_map(|item| match item {
+                parley::PositionedLayoutItem::GlyphRun(run) => {
+                    let text = run.run().text_range();
+                    (text.start < range.end && text.end > range.start).then_some(run)
+                }
+                parley::PositionedLayoutItem::InlineBox(_) => None,
+            });
+            let Some(run) = run else { return };
+            let metrics = run.run().font_metrics();
+            let brush = &run.style().brush;
+            let color =
+                brush.override_fill_color.or(brush.link_color).unwrap_or(default_text_color);
+            let y = para_y + run.baseline() - metrics.underline_offset;
+            rects.push((
+                bounding_box.x0 as f32,
+                bounding_box.x1 as f32,
+                y,
+                metrics.underline_size.round().max(1.),
+                color,
+            ));
+        });
+        for (x0, x1, y, size, color) in rects {
+            let rect = PhysicalRect::new(
+                PhysicalPoint::new(x0, item_renderer.snap_y(y)),
+                PhysicalSize::new(x1 - x0, size),
+            );
+            item_renderer.fill_rectangle_with_color(rect, color);
+        }
+    }
+
     pub(super) fn draw<R: GlyphRenderer>(
         &self,
         item_renderer: &mut R,

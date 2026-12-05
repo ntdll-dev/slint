@@ -630,6 +630,20 @@ pub trait RenderText: RenderString {
     fn selection(self: Pin<&Self>) -> Option<TextSelection> {
         None
     }
+    /// Tetogram: the link under the mouse, drawn underlined (links are not underlined at rest).
+    fn hovered_link(self: Pin<&Self>) -> Option<HoveredLink> {
+        None
+    }
+}
+
+/// Tetogram: a link of a `StyledText` under the mouse: its paragraph and its byte range in the
+/// paragraph's text.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct HoveredLink {
+    /// The index of the paragraph.
+    pub paragraph: usize,
+    /// The link's bytes in the paragraph's text.
+    pub range: core::ops::Range<usize>,
 }
 
 /// A stretch of a text item's text drawn as selected.

@@ -218,8 +218,9 @@ impl LayoutWithoutLineBreaksBuilder {
                     Style::Underline => {
                         builder.push(parley::StyleProperty::Underline(true), span.range);
                     }
+                    // Tetogram: a link is not underlined at rest; `draw_text` underlines the
+                    // link under the mouse only (`RenderText::hovered_link`).
                     Style::Link => {
-                        builder.push(parley::StyleProperty::Underline(true), span.range.clone());
                         builder.push(
                             parley::StyleProperty::Brush(Brush {
                                 override_fill_color: None,

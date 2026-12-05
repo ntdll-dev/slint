@@ -261,6 +261,7 @@ pub fn draw_text(
     let text_overflow = text.overflow();
     let text_color = text.color().color();
     let text_selection = text.selection();
+    let hovered_link = text.hovered_link();
 
     let _ = with_render_text_layout(
         scale_factor,
@@ -308,6 +309,9 @@ pub fn draw_text(
                     text_color,
                     selection.as_ref(),
                 );
+                if let Some(link) = &hovered_link {
+                    layout.draw_link_underline(item_renderer, link, text_color);
+                }
             }
 
             if text_overflow == TextOverflow::Clip || clip_overflowing_first_line {
@@ -413,6 +417,58 @@ fn draw_selection_background<'a, R: GlyphRenderer>(
     // landing inside a ligature cuts the glyph instead of recoloring all of it.
     let foreground = item_renderer.platform_brush_for_color(&foreground)?;
     Some(SelectionRendering { spans, foreground })
+}
+
+/// Tetogram: the link under `cursor`, to draw it underlined while hovered.
+#[cfg(feature = "std")]
+pub fn hovered_link_under_cursor(
+    scale_factor: ScaleFactor,
+    text: Pin<&dyn crate::item_rendering::RenderText>,
+    item_rc: &crate::item_tree::ItemRc,
+    size: LogicalSize,
+    cursor: PhysicalPoint,
+    window: &crate::api::Window,
+    cache: Option<&TextLayoutCache>,
+) -> Option<crate::item_rendering::HoveredLink> {
+    with_render_text_layout(scale_factor, text, Some(item_rc), size, window, cache, |layout| {
+        let paragraph = layout.paragraph_by_y(cursor.y_length())?;
+        let index = layout.paragraphs.iter().position(|p| core::ptr::eq(p, paragraph))?;
+        let paragraph_y: f64 = (layout.y_offset + paragraph.y).cast::<f64>().get();
+        paragraph
+            .links
+            .iter()
+            .find(|(range, _)| link_contains(paragraph, paragraph_y, range, cursor))
+            .map(|(range, _)| crate::item_rendering::HoveredLink {
+                paragraph: index,
+                range: range.clone(),
+            })
+    })
+    .flatten()
+}
+
+/// Whether the link at `range` of `paragraph` (drawn at `paragraph_y`) covers `cursor`.
+fn link_contains(
+    paragraph: &shaping::TextParagraph,
+    paragraph_y: f64,
+    range: &Range<usize>,
+    cursor: PhysicalPoint,
+) -> bool {
+    let start =
+        parley::editing::Cursor::from_byte_index(&paragraph.layout, range.start, Default::default());
+    let end =
+        parley::editing::Cursor::from_byte_index(&paragraph.layout, range.end, Default::default());
+    let mut hit = false;
+    parley::Selection::new(start, end).geometry_with(&paragraph.layout, |mut bounding_box, _line| {
+        bounding_box.y0 += paragraph_y;
+        bounding_box.y1 += paragraph_y;
+        hit |= bounding_box.union(parley::BoundingBox::new(
+            cursor.x.into(),
+            cursor.y.into(),
+            cursor.x.into(),
+            cursor.y.into(),
+        )) == bounding_box;
+    });
+    hit
 }
 
 fn link_in_layout(layout: &Layout, cursor: PhysicalPoint) -> Option<std::string::String> {

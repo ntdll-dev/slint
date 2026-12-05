@@ -260,6 +260,8 @@ pub struct StyledTextItem {
     /// change of `text` leaves them as they are.
     anchor_position_byte_offset: Property<i32>,
     cursor_position_byte_offset: Property<i32>,
+    /// Tetogram: the link under the mouse, drawn underlined. Not in the `.slint` interface.
+    hovered_link: Property<Option<crate::item_rendering::HoveredLink>>,
     pub cached_rendering_data: CachedRenderingData,
     /// The unit of the mouse selection under way, if any.
     #[cfg_attr(not(feature = "shared-parley"), allow(dead_code))]
@@ -372,6 +374,23 @@ impl Item for StyledTextItem {
                 renderer.text_layout_cache(),
             )
         };
+        // Tetogram: the link under the mouse is drawn underlined.
+        #[cfg(feature = "shared-parley")]
+        match event {
+            MouseEvent::Moved { position, .. } => {
+                self.hovered_link.set(crate::textlayout::sharedparley::hovered_link_under_cursor(
+                    scale_factor,
+                    self,
+                    self_rc,
+                    LogicalSize::from_lengths(self.width(), self.height()),
+                    *position * scale_factor,
+                    window_adapter.window(),
+                    renderer.text_layout_cache(),
+                ));
+            }
+            MouseEvent::Exit => self.hovered_link.set(None),
+            _ => {}
+        }
         #[cfg(feature = "shared-parley")]
         // The offsets come from the parley layout, so a renderer drawing another one (the
         // software renderer with a bitmap font) gets no mouse selection.
@@ -570,6 +589,10 @@ impl RenderText for StyledTextItem {
             background: self.selection_background_color(),
             foreground: self.selection_foreground_color(),
         })
+    }
+
+    fn hovered_link(self: Pin<&Self>) -> Option<crate::item_rendering::HoveredLink> {
+        Self::FIELD_OFFSETS.hovered_link().apply_pin(self).get()
     }
 }
 
