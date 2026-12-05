@@ -25,6 +25,10 @@ mod femtovg;
 #[cfg(all(test, any(feature = "skia", feature = "femtovg")))]
 mod shadow;
 
+// Tetogram: images inside a `StyledText`.
+#[cfg(all(test, any(feature = "skia", feature = "femtovg")))]
+mod inline_images;
+
 #[cfg(test)]
 include!(concat!(env!("OUT_DIR"), "/generated.rs"));
 

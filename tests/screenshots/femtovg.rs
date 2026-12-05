@@ -216,3 +216,12 @@ fn shadow_spread_preserves_adjusted_corner_radii() {
     }
     crate::shadow::assert_shadow_spread_preserves_adjusted_corner_radii();
 }
+
+// Tetogram: images inside a `StyledText`.
+#[test]
+fn inline_images_are_drawn() {
+    if init_femtovg().is_none() {
+        return;
+    }
+    crate::inline_images::assert_inline_image_drawn();
+}

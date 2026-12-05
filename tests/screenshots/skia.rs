@@ -215,6 +215,13 @@ fn shadow_spread_preserves_adjusted_corner_radii() {
     crate::shadow::assert_shadow_spread_preserves_adjusted_corner_radii();
 }
 
+// Tetogram: images inside a `StyledText`.
+#[test]
+fn inline_images_are_drawn() {
+    init_skia();
+    crate::inline_images::assert_inline_image_drawn();
+}
+
 /// A target that still holds an earlier frame, as a swapchain image or a scanout buffer may.
 struct DirtySurface(Rc<RefCell<i_slint_renderer_skia::skia_safe::Surface>>);
 
