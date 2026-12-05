@@ -1545,6 +1545,9 @@ pub struct ListViewInfo {
     /// The row's `height`. Unlike the root's geometry, a wrapper such as the
     /// zero-size Clip of the `visible` pass doesn't replace it.
     pub row_height: NamedReference,
+    /// Tetogram: for an `AnchoredListView`, its properties that its layout reads
+    /// (`passes::anchored_listview::PROPERTIES`); empty for a `ListView`.
+    pub anchored: Vec<NamedReference>,
 }
 
 #[derive(Debug, Clone)]
@@ -1841,7 +1844,7 @@ impl Element {
         r: &ElementRc,
         diag: &mut BuildDiagnostics,
     ) {
-        if r.borrow().base_type.to_smolstr() == "ListView" {
+        if crate::passes::anchored_listview::is_listview_type(&r.borrow().base_type) {
             let mut seen_for = false;
             for se in node.children() {
                 if se.kind() == SyntaxKind::RepeatedElement && !seen_for {
@@ -2123,7 +2126,7 @@ impl Element {
         );
         let parent_is_listview = {
             let parent = parent.borrow();
-            parent.base_type.to_string() == "ListView"
+            crate::passes::anchored_listview::is_listview_type(&parent.base_type)
                 // Custom "ListView" is OK, but it must have these properties
                 && [
                     "content-y",
@@ -2150,6 +2153,10 @@ impl Element {
             };
             let declares_ensure_row_visible = Self::declares_ensure_row_visible(&parent_elem);
             drop(parent_elem); // Drop the borrow before creating NamedReference
+            let anchored =
+                crate::passes::anchored_listview::anchored_properties(parent).unwrap_or_default();
+            // An `AnchoredListView` implements `ensure-row-visible` itself.
+            let declares_ensure_row_visible = declares_ensure_row_visible && anchored.is_empty();
 
             let lvi = ListViewInfo {
                 content_y: NamedReference::new(parent, SmolStr::new_static("content-y")),
@@ -2163,6 +2170,7 @@ impl Element {
                     NamedReference::new(parent, SmolStr::new_static("ensure-row-visible"))
                 }),
                 row_height: geometry_props.height.clone(),
+                anchored,
             };
             // these properties are set by the ListView layouting code
             if let Some(content_height) = &lvi.content_height {
@@ -3926,6 +3934,9 @@ fn visit_all_named_references_in_element_dyn(
             vis(ensure_row_visible);
         }
         vis(&mut lv.row_height);
+        for anchored in &mut lv.anchored {
+            vis(anchored);
+        }
     }
     elem.borrow_mut().repeated = repeated;
     let mut layout_info_prop = std::mem::take(&mut elem.borrow_mut().layout_info_prop);

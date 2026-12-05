@@ -521,6 +521,17 @@ impl Instance {
                 content_height: lv.content_height.clone(),
                 ctx_sub: sub.clone(),
             };
+            if !lv.anchored.is_empty() {
+                return crate::anchored_listview::ensure_updated(
+                    repeater,
+                    factory,
+                    &props,
+                    &sub,
+                    lv,
+                    listview_width,
+                    listview_height,
+                );
+            }
             repeater.ensure_updated_listview_callback(
                 factory,
                 &props,
@@ -582,6 +593,7 @@ impl Instance {
             let listview_width = read_logical_length(&sub, &lv.listview_width);
             let _ = read_logical_length(&sub, &lv.listview_height);
             Pin::as_ref(r).track_changes_listview_callback(&props, listview_width);
+            crate::anchored_listview::track_changes(&sub, lv);
         }
         repeater.visit(order, visitor)
     }

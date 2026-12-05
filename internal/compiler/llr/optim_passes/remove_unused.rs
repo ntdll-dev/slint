@@ -389,6 +389,9 @@ mod visitor {
                 }
                 visit_member_reference(&mut listview.listview_width, &scope, state, visitor);
                 visit_member_reference(&mut listview.listview_height, &scope, state, visitor);
+                for anchored in &mut listview.anchored {
+                    visit_member_reference(anchored, &scope, state, visitor);
+                }
 
                 visit_member_reference(&mut listview.prop_y, &inner_scope, state, visitor);
                 visit_member_reference(&mut listview.prop_height, &inner_scope, state, visitor);

@@ -219,6 +219,9 @@ fn builtin_function_cost(function: &BuiltinFunction) -> isize {
         BuiltinFunction::ScrollTo => isize::MAX,
         BuiltinFunction::EnsureVisible => isize::MAX,
         BuiltinFunction::ListViewEnsureRowVisible => isize::MAX,
+        BuiltinFunction::AnchoredListViewGeometry | BuiltinFunction::AnchoredListViewScroll => {
+            isize::MAX
+        }
     }
 }
 

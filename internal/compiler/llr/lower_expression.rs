@@ -279,6 +279,10 @@ fn lower_function_call(
         Callable::Builtin(BuiltinFunction::ListViewEnsureRowVisible) => {
             lower_listview_ensure_row_visible(arguments, ctx)
         }
+        Callable::Builtin(
+            function @ (BuiltinFunction::AnchoredListViewGeometry
+            | BuiltinFunction::AnchoredListViewScroll),
+        ) => lower_anchored_listview_call(function.clone(), arguments, ctx),
         Callable::Builtin(BuiltinFunction::ShowPopupWindow) => {
             lower_show_popup_window(arguments, ctx)
         }
@@ -670,6 +674,35 @@ fn lower_listview_ensure_row_visible(
         ],
         source_location: None,
     }
+}
+
+/// Tetogram: a call into the layout of an `AnchoredListView`, whose first argument is its `for`.
+fn lower_anchored_listview_call(
+    function: BuiltinFunction,
+    args: &[tree_Expression],
+    ctx: &mut ExpressionLoweringCtx,
+) -> llr_Expression {
+    let [tree_Expression::ElementReference(e), rest @ ..] = args else {
+        panic!("invalid arguments to {function:?}");
+    };
+    let repeated = e.upgrade().unwrap();
+    let enclosing = repeated.borrow().enclosing_component.upgrade().unwrap();
+    let (parent_level, map) = ctx.find_component(&enclosing);
+    let LoweredElement::Repeated { repeated_index } =
+        *map.mapping.element_mapping.get(&repeated.clone().into()).unwrap()
+    else {
+        panic!("{function:?} argument isn't a repeated element");
+    };
+    let repeater = llr_Expression::PropertyReference(MemberReference::Relative {
+        parent_level,
+        local_reference: LocalMemberReference {
+            sub_component_path: Vec::new(),
+            reference: repeated_index.into(),
+        },
+    });
+    let mut arguments = vec![repeater];
+    arguments.extend(rest.iter().map(|a| lower_expression(a, ctx)));
+    llr_Expression::BuiltinFunctionCall { function, arguments, source_location: None }
 }
 
 /// Resolve the component that declares the popup referenced by `e`: a reference to its root,

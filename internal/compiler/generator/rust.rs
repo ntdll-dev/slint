@@ -1583,18 +1583,38 @@ fn generate_sub_component_body(
                     },
                 );
 
+                // Tetogram: an `AnchoredListView` passes its properties to its own layout.
+                let anchored = (!listview.anchored.is_empty()).then(|| {
+                    let names = crate::passes::anchored_listview::PROPERTIES.iter().map(|p| p.0);
+                    let fields = names.zip(&listview.anchored).map(|(name, property)| {
+                        let field = format_ident!("{}", name.replace('-', "_"));
+                        let property = access_member(property, &ctx).unwrap();
+                        quote!(#field: #property)
+                    });
+                    quote!(&sp::AnchoredListViewProps { #(#fields),* })
+                });
+                let (track, ensure_updated, anchored) = match anchored {
+                    Some(anchored) => (
+                        quote!(track_changes_anchored_listview),
+                        quote!(ensure_updated_anchored_listview),
+                        quote!(, #anchored),
+                    ),
+                    None => {
+                        (quote!(track_changes_listview), quote!(ensure_updated_listview), quote!())
+                    }
+                };
                 repeated_visit_branch.push(quote!(
                     #idx => {
-                        #inner_component_id::FIELD_OFFSETS.#repeater_id().apply_pin(_self).track_changes_listview(
-                            #content_w, #content_h, #content_y, #lv_w.get(), #lv_h
+                        #inner_component_id::FIELD_OFFSETS.#repeater_id().apply_pin(_self).#track(
+                            #content_w, #content_h, #content_y, #lv_w.get(), #lv_h #anchored
                         );
                         #inner_component_id::FIELD_OFFSETS.#repeater_id().apply_pin(_self).visit(order, visitor)
                     }
                 ));
                 ensure_instantiated_stmts.push(quote!({
-                    _changed |= #inner_component_id::FIELD_OFFSETS.#repeater_id().apply_pin(_self).ensure_updated_listview(
+                    _changed |= #inner_component_id::FIELD_OFFSETS.#repeater_id().apply_pin(_self).#ensure_updated(
                         || { #rep_inner_component_id::new(_self.self_weak.get().unwrap().clone()).unwrap().into() },
-                        #content_w, #content_h, #content_y, #lv_w.get(), #lv_h
+                        #content_w, #content_h, #content_y, #lv_w.get(), #lv_h #anchored
                     );
                 }));
             } else {
@@ -5136,6 +5156,40 @@ fn compile_builtin_function_call(
             } else {
                 panic!("internal error: invalid args to ListViewEnsureRowVisible {arguments:?}")
             }
+        })(),
+        // Tetogram: `AnchoredListView`.
+        BuiltinFunction::AnchoredListViewGeometry => {
+            let [Expression::PropertyReference(repeater), query, value] = arguments else {
+                panic!("internal error: invalid args to AnchoredListViewGeometry {arguments:?}")
+            };
+            let query = compile_expression(query, ctx);
+            let value = compile_expression(value, ctx);
+            access_member(repeater, ctx).map_or_default(
+                |repeater| quote!(#repeater.anchored_listview_query(#query as _, #value as _)),
+            )
+        }
+        BuiltinFunction::AnchoredListViewScroll => (|| {
+            let [
+                Expression::PropertyReference(repeater),
+                Expression::PropertyReference(flickable),
+                row,
+                align,
+                offset,
+                behavior,
+            ] = arguments
+            else {
+                panic!("internal error: invalid args to AnchoredListViewScroll {arguments:?}")
+            };
+            let row = compile_expression(row, ctx);
+            let align = compile_expression(align, ctx);
+            let offset = compile_expression(offset, ctx);
+            let behavior = compile_expression(behavior, ctx);
+            item_owner(flickable).map_or_default(|owner| {
+                let (_, item_rc) = native_item_from_owner(flickable, ctx, &owner);
+                access_member(repeater, ctx).then_named("repeater", |repeater| {
+                    quote!(#repeater.anchored_listview_scroll(&#item_rc, #row as _, #align as _, sp::LogicalLength::new(#offset as _), #behavior))
+                })
+            })
         })(),
         BuiltinFunction::ImplicitLayoutInfo(orient) => (|| {
             if let [Expression::PropertyReference(pr), constraint_expr] = arguments {

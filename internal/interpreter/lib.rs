@@ -108,6 +108,8 @@ mod prelude {
     pub use vtable::VRc;
 }
 
+// Tetogram: `AnchoredListView`.
+mod anchored_listview;
 mod api;
 mod bindings;
 mod component;

@@ -2724,6 +2724,12 @@ fn generate_sub_component_body(
             ensure_instantiated_stmts.push(format!(
                 "_changed |= self->{repeater_id}.ensure_updated_listview(self, {content_w}, {content_h}, &{content_y}, {lv_w}.get(), {lv_h}.get());"
             ));
+            // Tetogram: the layout of an `AnchoredListView` is only in the Rust run-time.
+            if !listview.anchored.is_empty() {
+                ensure_instantiated_stmts.push(
+                    "static_assert(false, \"AnchoredListView is not supported in C++\");".into(),
+                );
+            }
         } else {
             children_visitor_cases.push(format!(
                 "\n        case {idx}: {{
@@ -5369,6 +5375,9 @@ fn compile_builtin_function_call(
                 })
             })
         })(),
+        // Tetogram: see the `static_assert` of an `AnchoredListView` above.
+        BuiltinFunction::AnchoredListViewGeometry => "0.f".into(),
+        BuiltinFunction::AnchoredListViewScroll => "void()".into(),
         BuiltinFunction::SetupSystemTrayIcon => (|| {
             let [
                 llr::Expression::PropertyReference(system_tray_ref),

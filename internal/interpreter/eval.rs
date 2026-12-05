@@ -2602,6 +2602,9 @@ fn call_builtin_function(
             // Lowered into property assignments by `materialize_state`; never reached.
             Value::Void
         }
+        BuiltinFunction::AnchoredListViewGeometry | BuiltinFunction::AnchoredListViewScroll => {
+            crate::anchored_listview::call_builtin(ctx, &f, arguments)
+        }
         BuiltinFunction::ListViewEnsureRowVisible => {
             if let [
                 Expression::PropertyReference(MemberReference::Relative {

@@ -75,6 +75,10 @@ macro_rules! for_each_builtin_function {
                 element.try_scroll_into_visible(behavior)
             }
             ListViewEnsureRowVisible: impure fn(repeater: ElementReference, flickable: ElementReference, row: i32, behavior: ScrollBehavior) -> ()
+            /// Tetogram: the `anchored-geometry` function of an `AnchoredListView`, the geometry of the rows of its `for`
+            AnchoredListViewGeometry: pure fn(repeater: ElementReference, query: i32, value: f32) -> f32
+            /// Tetogram: the `anchored-scroll` function of an `AnchoredListView`: `scroll-to-row`, `scroll-to-end`, `stop-scrolling`
+            AnchoredListViewScroll: impure fn(repeater: ElementReference, flickable: ElementReference, row: i32, align: i32, offset: Coord, behavior: ScrollBehavior) -> ()
             ShowPopupWindow: impure fn(popup: ElementReference) -> ()
             ClosePopupWindow: impure fn(popup: ElementReference) -> ()
             /// Show a context popup menu.

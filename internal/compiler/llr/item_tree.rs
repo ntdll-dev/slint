@@ -450,6 +450,8 @@ pub struct ListViewInfo {
     pub prop_y: MemberReference,
     // In the repeated component context
     pub prop_height: MemberReference,
+    /// Tetogram: the `AnchoredListView` properties, see `passes::anchored_listview::PROPERTIES`.
+    pub anchored: Vec<MemberReference>,
 }
 
 #[derive(Debug, Clone)]

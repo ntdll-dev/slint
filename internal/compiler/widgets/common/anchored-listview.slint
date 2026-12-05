@@ -1,0 +1,153 @@
+// Copyright © Tetogram contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
+// Tetogram: a ListView for chat histories, see `internal/core/model/repeater/anchored.rs`.
+// The compiler recognizes a `for` directly in an `AnchoredListView` like one in a `ListView`,
+// and lays it out with its own algorithm: every row height that was measured is kept, and the
+// scroll position is a row and an offset in it (or the end), so that rows inserted or resized
+// above the viewport don't move what's visible.
+
+import { ScrollView } from "std-widgets-impl.slint";
+
+// Where `scroll-to-row` puts the row in the viewport.
+export enum RowAlign {
+    // At the top edge.
+    top,
+    // In the middle, or at the top edge if it's taller than the viewport.
+    center,
+    // At the bottom edge, or at the top edge if it's taller than the viewport.
+    bottom,
+    // At the closer edge if it's not fully visible; otherwise nothing scrolls.
+    nearest,
+}
+
+export component AnchoredListView inherits ScrollView {
+    // --- Behavior ---
+
+    // The view sticks to the end of the content: content growing (new rows, rows getting taller)
+    // keeps the end in view. Unset when the user scrolls further than `stick-threshold` from the
+    // end, set again when the user scrolls to the end and `can-stick` is true.
+    // Setting it to true scrolls to the end.
+    in-out property <bool> stick-to-end: true;
+    // Whether reaching the end sets `stick-to-end` (false while there is more to load after it).
+    in property <bool> can-stick: true;
+    in property <length> stick-threshold: 24px;
+    // Content shorter than the viewport sits at its end (a history grows upwards).
+    in property <bool> align-to-end: true;
+    // Room before the first and after the last row, part of `content-height`.
+    in property <length> content-padding-top;
+    in property <length> content-padding-bottom;
+    // How far beyond the viewport, above and below, rows are instantiated (and so measured).
+    in property <length> cache-extent: self.visible-height;
+    // The height that rows count as before they're measured; 0 is the average of the measured ones.
+    in property <length> estimated-row-height: 0px;
+    // Content growing at the end while stuck to it scrolls there in this time (0: at once).
+    in property <duration> end-growth-duration: 0ms;
+    in property <easing> end-growth-easing: ease-out-circ;
+    // The smooth scroll of `scroll-to-row` and `scroll-to-end`.
+    in property <duration> scroll-duration: 240ms;
+    in property <easing> scroll-easing: ease-in-out-sine;
+    // A target further than `scroll-jump-distance` (0: the viewport height) first jumps to that
+    // distance from it, and the rest goes with `scroll-jump-easing`.
+    in property <length> scroll-jump-distance: 0px;
+    in property <easing> scroll-jump-easing: cubic-bezier(0.33, 1, 0.68, 1); // ease-out-cubic
+    // When fewer than this is left before the start or the end of the content,
+    // `near-start` or `near-end` are called (to load more).
+    in property <length> preload-distance: 2.5 * self.visible-height;
+
+    // --- State ---
+
+    // The rows at the top and the bottom edges of the viewport, -1 without rows.
+    out property <int> first-visible-row: self.row-at(-self.content-y);
+    out property <int> last-visible-row: self.row-at(-self.content-y + self.visible-height - 0.01px);
+    // The row at the top edge, and how far the edge is below the top of that row: to come back to
+    // the same place later with `scroll-to-row(anchor-row, RowAlign.top, -anchor-offset, …)`.
+    out property <int> anchor-row: self.first-visible-row;
+    out property <length> anchor-offset: self.first-visible-row < 0 ? 0px : -self.content-y - self.row-top(self.first-visible-row);
+    out property <bool> at-start: -self.content-y <= 0.5px;
+    out property <bool> at-end: -self.content-y >= self.content-height - self.visible-height - 0.5px;
+    // A `scroll-to-row` / `scroll-to-end` (or the scroll of `end-growth-duration`) is going on.
+    out property <bool> scrolling: self.anchored-geometry(5, 0) != 0;
+
+    // --- Events ---
+
+    // The visible rows changed, whatever moved them (the user, inertia, a scroll, new rows).
+    callback visible-range-changed(first: int, last: int);
+    // Less than `preload-distance` is left before the start / the end of the content.
+    // Called when that becomes true, and again when rows were added while it stays true.
+    callback near-start();
+    callback near-end();
+
+    // --- Functions ---
+
+    // Scrolls so that `row` is at `align`, `offset` lower than that. `ScrollBehavior.smooth`
+    // flies there relative to the row, so rows measured on the way don't make it miss.
+    public function scroll-to-row(row: int, align: RowAlign, offset: length, behavior: ScrollBehavior) {
+        self.anchored-scroll(row, align == RowAlign.center ? 1 : align == RowAlign.bottom ? 2 : align == RowAlign.nearest ? 3 : 0, offset, behavior);
+    }
+    // Scrolls to the end and sticks to it (if `can-stick`).
+    public function scroll-to-end(behavior: ScrollBehavior) {
+        self.anchored-scroll(-1, 0, 0, behavior);
+    }
+    // Stops a `scroll-to-row` / `scroll-to-end` and the inertia of a flick.
+    public function stop-scrolling() {
+        self.anchored-scroll(-2, 0, 0, ScrollBehavior.instant);
+    }
+    // Like the one of a `ListView`: scrolls the least to show the row fully.
+    public function ensure-row-visible(row: int, behavior: ScrollBehavior) {
+        self.scroll-to-row(row, RowAlign.nearest, 0, behavior);
+    }
+
+    // The geometry of the rows, in content coordinates (like the `y` of a row plus `content-y`).
+    // Unmeasured rows are estimated. Bindings that use these follow the changes of the heights.
+    pure public function row-top(row: int) -> length {
+        self.anchored-geometry(0, row) * 1px
+    }
+    pure public function row-height(row: int) -> length {
+        self.anchored-geometry(1, row) * 1px
+    }
+    // The row at `y`, clamped to the rows; -1 without rows.
+    pure public function row-at(y: length) -> int {
+        round(self.anchored-geometry(2, y / 1px))
+    }
+    pure public function row-measured(row: int) -> bool {
+        self.anchored-geometry(3, row) != 0
+    }
+    pure public function row-count() -> int {
+        round(self.anchored-geometry(4, 0))
+    }
+
+    // The compiler replaces the bodies of these two with the calls into the layout.
+    pure function anchored-geometry(query: int, value: float) -> float {
+        0
+    }
+    function anchored-scroll(row: int, align: int, offset: length, behavior: ScrollBehavior) {
+    }
+
+    private property <{first: int, last: int}> visible-range: { first: self.first-visible-row, last: self.last-visible-row };
+    changed visible-range => {
+        self.visible-range-changed(self.visible-range.first, self.visible-range.last);
+    }
+    private property <{near: bool, rows: int}> start-proximity: {
+        near: self.row-count() > 0 && -self.content-y < self.preload-distance,
+        rows: self.row-count(),
+    };
+    changed start-proximity => {
+        if self.start-proximity.near {
+            self.near-start();
+        }
+    }
+    private property <{near: bool, rows: int}> end-proximity: {
+        near: self.row-count() > 0 && self.content-height - self.visible-height + self.content-y < self.preload-distance,
+        rows: self.row-count(),
+    };
+    changed end-proximity => {
+        if self.end-proximity.near {
+            self.near-end();
+        }
+    }
+
+    @children
+    accessible-role: list;
+    accessible-orientation: Orientation.vertical;
+}

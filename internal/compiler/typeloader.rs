@@ -579,6 +579,7 @@ impl Snapshotter {
                     listview_width: lv.listview_width.snapshot(self),
                     ensure_row_visible: lv.ensure_row_visible.as_ref().map(|e| e.snapshot(self)),
                     row_height: lv.row_height.snapshot(self),
+                    anchored: lv.anchored.iter().map(|r| r.snapshot(self)).collect(),
                 }),
             });
 
