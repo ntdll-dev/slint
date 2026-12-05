@@ -24,6 +24,8 @@ mod model_peer;
 mod repeater;
 
 pub use repeater::{Conditional, ListViewProperties, RepeatedItemTree, Repeater, RepeaterTracker};
+// Tetogram: `AnchoredListView`.
+pub use repeater::{AnchoredListViewConfig, AnchoredListViewProperties, AnchoredListViewProps};
 
 /// Error returned by the row mutation functions of [`Model`] when the modification
 /// was not applied.

@@ -26,6 +26,9 @@ use euclid::num::Floor;
 use pin_project::pin_project;
 
 mod scroll;
+// Tetogram: the layout of an `AnchoredListView`.
+mod anchored;
+pub use anchored::{AnchoredListViewConfig, AnchoredListViewProperties, AnchoredListViewProps};
 
 type ItemTreeRc<C = vtable::Dyn> = vtable::VRc<crate::item_tree::ItemTreeVTable, C>;
 
@@ -143,6 +146,8 @@ struct RepeaterInner {
     /// ListView-specific layout state (offset, cached heights, scroll position).
     layout_state: RepeaterLayoutState,
     scroll_to_row: Option<scroll::ScrollToRowRequest>,
+    /// Tetogram: the state of an `AnchoredListView`, which has its own layout.
+    anchored: Option<alloc::rc::Rc<anchored::AnchoredCell>>,
 }
 
 /// Persistent layout state for a ListView repeater.
@@ -680,6 +685,7 @@ impl RepeaterInner {
     /// Implements [`ModelChangeListener::row_added`].
     /// Returns whether the instances changed.
     fn row_added(&mut self, mut index: usize, mut count: usize) -> bool {
+        self.anchored_row_added(index, count);
         if index < self.layout_state.offset {
             if index + count <= self.layout_state.offset {
                 // Entirely before the visible range: shift the offset.
@@ -711,6 +717,7 @@ impl RepeaterInner {
     /// Implements [`ModelChangeListener::row_removed`].
     /// Returns whether the instances changed.
     fn row_removed(&mut self, mut index: usize, mut count: usize) -> bool {
+        self.anchored_row_removed(index, count);
         if index < self.layout_state.offset {
             if index + count <= self.layout_state.offset {
                 // Entirely before the visible range: shift the offset.
@@ -797,6 +804,7 @@ impl<T: RepeatedItemTree> ModelChangeListener for RepeaterTracker<T> {
     fn reset(self: Pin<&Self>) {
         self.instances_changed();
         self.inner.borrow_mut().instances.clear();
+        self.inner.borrow().anchored_reset();
     }
 }
 
