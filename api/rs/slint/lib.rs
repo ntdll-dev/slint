@@ -240,6 +240,8 @@ pub use i_slint_core::model::{
     ModelTracker, ReverseModel, SortModel, VecModel,
 };
 pub use i_slint_core::styled_text::StyledText;
+// Tetogram: the styles of `StyledText::from_parts`.
+pub use i_slint_core::styled_text::StyledTextStyle;
 #[cfg(feature = "std")]
 pub use i_slint_core::styled_text::StyledTextFromMarkdownError;
 pub use i_slint_core::timers::{Timer, TimerMode};
