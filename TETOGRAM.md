@@ -22,3 +22,4 @@ This is a fork of [Slint](https://github.com/slint-ui/slint) used by
 - `core: AnchoredListView fixes (a two-way content-y keeps the bounds, rows measured in place, end growth after measuring)`
 - `core: images inside StyledText (StyledTextStyle::Image, drawn by femtovg, skia and software)`
 - `tests: images inside StyledText drawn by FemtoVG, Skia and the software renderer`
+- `core: Window::set_non_drawing_rendering_notifier (renderers keep partial rendering with it)`

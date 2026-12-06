@@ -434,6 +434,8 @@ pub struct SkiaRenderer {
     maybe_window_adapter: RefCell<Option<Weak<dyn WindowAdapter>>>,
     rendering_notifier: RefCell<Option<Box<dyn RenderingNotifier>>>,
     has_rendering_notifier: Cell<bool>,
+    /// Whether the notifier may draw, see [`RenderingNotifier::may_draw`].
+    rendering_notifier_may_draw: Cell<bool>,
     image_cache: ItemCache<Option<skia_safe::Image>>,
     layer_cache: ItemCache<Option<(PhysicalPoint, skia_safe::Image)>>,
     path_cache: ItemCache<Option<(Vector2D<f32, PhysicalPx>, skia_safe::Path)>>,
@@ -484,6 +486,7 @@ impl SkiaRenderer {
             maybe_window_adapter: Default::default(),
             rendering_notifier: Default::default(),
             has_rendering_notifier: Default::default(),
+            rendering_notifier_may_draw: Default::default(),
             image_cache: Default::default(),
             layer_cache: Default::default(),
             path_cache: Default::default(),
@@ -1016,7 +1019,11 @@ impl SkiaRenderer {
 
     fn partial_rendering_state(&self) -> Option<&PartialRenderingState> {
         // We don't know where the application might render to, so disable partial rendering.
-        if self.has_rendering_notifier.get() { None } else { self.partial_rendering_state.as_ref() }
+        if self.rendering_notifier_may_draw.get() {
+            None
+        } else {
+            self.partial_rendering_state.as_ref()
+        }
     }
 }
 
@@ -1032,6 +1039,7 @@ impl i_slint_core::renderer::RendererSealed for SkiaRenderer {
         if self.has_rendering_notifier.replace(true) {
             return Err(SetRenderingNotifierError::AlreadySet);
         }
+        self.rendering_notifier_may_draw.set(callback.may_draw());
         *self.rendering_notifier.borrow_mut() = Some(callback);
         Ok(())
     }

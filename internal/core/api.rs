@@ -358,11 +358,32 @@ pub enum RenderingState {
 pub trait RenderingNotifier {
     /// Called to notify that rendering has reached a certain state.
     fn notify(&mut self, state: RenderingState, graphics_api: &GraphicsAPI);
+
+    /// Whether the notifier may draw into the window with the graphics API. Renderers that
+    /// repaint only the changed parts of the window give that up for a notifier that may draw,
+    /// as they can't know which parts it touches.
+    fn may_draw(&self) -> bool {
+        true
+    }
 }
 
 impl<F: FnMut(RenderingState, &GraphicsAPI)> RenderingNotifier for F {
     fn notify(&mut self, state: RenderingState, graphics_api: &GraphicsAPI) {
         self(state, graphics_api)
+    }
+}
+
+/// A notifier that only observes the rendering phases, see
+/// [`Window::set_non_drawing_rendering_notifier`].
+struct NonDrawingRenderingNotifier<F>(F);
+
+impl<F: FnMut(RenderingState, &GraphicsAPI)> RenderingNotifier for NonDrawingRenderingNotifier<F> {
+    fn notify(&mut self, state: RenderingState, graphics_api: &GraphicsAPI) {
+        (self.0)(state, graphics_api)
+    }
+
+    fn may_draw(&self) -> bool {
+        false
     }
 }
 
@@ -523,6 +544,21 @@ impl Window {
         callback: impl FnMut(RenderingState, &GraphicsAPI) + 'static,
     ) -> Result<(), SetRenderingNotifierError> {
         self.0.window_adapter().renderer().set_rendering_notifier(Box::new(callback))
+    }
+
+    /// Like [`Self::set_rendering_notifier`], for a callback that never draws with the
+    /// graphics API it is given, for example one that only measures frames or drives
+    /// animations. Renderers keep repainting only the changed parts of the window with such a
+    /// callback, while one set with [`Self::set_rendering_notifier`] makes them repaint the
+    /// whole window on every frame. Both share the window's single notifier slot.
+    pub fn set_non_drawing_rendering_notifier(
+        &self,
+        callback: impl FnMut(RenderingState, &GraphicsAPI) + 'static,
+    ) -> Result<(), SetRenderingNotifierError> {
+        self.0
+            .window_adapter()
+            .renderer()
+            .set_rendering_notifier(Box::new(NonDrawingRenderingNotifier(callback)))
     }
 
     /// This function allows registering a callback that's invoked when the user tries to close a window.
