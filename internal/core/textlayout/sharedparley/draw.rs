@@ -8,6 +8,7 @@ use super::layout::ElisionCut;
 use super::selection::{RunCoverage, SelectionSpan, run_coverage};
 use super::shaping::{Brush, TextParagraph};
 use super::*;
+use crate::item_rendering::InlineCodeBackground;
 
 /// Outline drawn around a rectangle filled via [`GlyphRenderer::fill_rectangle`].
 #[derive(Clone)]
@@ -146,6 +147,7 @@ impl TextParagraph {
         default_stroke_brush: &Option<<R as GlyphRenderer>::PlatformBrush>,
         default_text_color: Color,
         selection: Option<&SelectionRendering<'_, R>>,
+        code_background: InlineCodeBackground,
     ) {
         let para_y = layout.y_offset + self.y;
 
@@ -171,7 +173,13 @@ impl TextParagraph {
             _ => (line_count.saturating_sub(1), false),
         };
 
-        self.draw_inline_code_backgrounds(item_renderer, para_y, default_text_color, last_drawn);
+        self.draw_inline_code_backgrounds(
+            item_renderer,
+            para_y,
+            default_text_color,
+            last_drawn,
+            code_background,
+        );
 
         for (index, line) in self.layout.lines().enumerate() {
             // Stop once we are past the last kept line of the last kept paragraph.
@@ -330,35 +338,52 @@ impl TextParagraph {
         }
     }
 
-    /// Paints a translucent rounded capsule under every glyph run that lies inside one of
-    /// this paragraph's `Style::Code` ranges. Capsule colors are derived from the luminance
-    /// of `default_text_color`, so light and dark themes both get a sensible default
-    /// without any user-facing styling property.
-    fn draw_inline_code_backgrounds<R: GlyphRenderer>(
-        &self,
-        item_renderer: &mut R,
-        para_y: PhysicalLength,
-        default_text_color: Color,
-        last_drawn: usize,
-    ) {
-        if self.code_ranges.is_empty() {
-            return;
-        }
-
+    /// The fill and the border of the capsule under inline code, for text of `text_color`.
+    fn capsule_colors(text_color: Color) -> (Color, Color) {
         // Neutral gray fill (low alpha) on both themes — contrast against the page
         // background carries the "this is code" cue. The border picks up the same hue
         // but a higher alpha so the rounded outline stays visible against the fill.
         // Pick brighter values on dark backgrounds (luminance of the text gives us
         // that signal without poking at the window background).
-        let fg_luminance = 0.299 * default_text_color.red() as f32
-            + 0.587 * default_text_color.green() as f32
-            + 0.114 * default_text_color.blue() as f32;
+        let fg_luminance = 0.299 * text_color.red() as f32
+            + 0.587 * text_color.green() as f32
+            + 0.114 * text_color.blue() as f32;
         let fill = Color::from_argb_u8(28, 128, 128, 128);
         let border = if fg_luminance > 140.0 {
             Color::from_argb_u8(88, 170, 170, 170)
         } else {
             Color::from_argb_u8(56, 128, 128, 128)
         };
+        (fill, border)
+    }
+
+    /// Paints a translucent rounded capsule under every glyph run that lies inside one of
+    /// this paragraph's `Style::Code` ranges. Capsule colors are derived from the luminance
+    /// of `default_text_color`, so light and dark themes both get a sensible default.
+    /// Tetogram: `background` may ask for a fill of another color, without a border, or for
+    /// nothing.
+    fn draw_inline_code_backgrounds<R: GlyphRenderer>(
+        &self,
+        item_renderer: &mut R,
+        para_y: PhysicalLength,
+        default_text_color: Color,
+        last_drawn: usize,
+        background: InlineCodeBackground,
+    ) {
+        if self.code_ranges.is_empty() {
+            return;
+        }
+        // Tetogram: the item may ask for a plain fill, or for nothing (as Telegram Desktop, which
+        // draws inline code without a background).
+        let (fill, border) = match background {
+            InlineCodeBackground::Capsule => {
+                let (fill, border) = Self::capsule_colors(default_text_color);
+                (fill, Some(border))
+            }
+            InlineCodeBackground::Fill(color) if color.alpha() > 0 => (color, None),
+            InlineCodeBackground::Fill(_) => return,
+        };
+
         // Border width and radius bounds are logical so that the capsule looks the
         // same at every DPI; the part of the radius derived from the capsule height
         // already scales with the (physical) font size.
@@ -387,6 +412,8 @@ impl TextParagraph {
                 // `Style::Code` pushes its own FontFamily + FontSize, which forces a
                 // run boundary, so a code run is always fully contained in one of the
                 // recorded ranges — a single containment check is enough.
+                // (Tetogram: with a `code-font-size` equal to the size of the text around,
+                // only a monospace font other than that of the text makes the boundary.)
                 let is_code = self
                     .code_ranges
                     .iter()
@@ -436,8 +463,8 @@ impl TextParagraph {
                 let Some(fill_brush) = item_renderer.platform_brush_for_color(&fill) else {
                     continue;
                 };
-                let border_brush = item_renderer
-                    .platform_brush_for_color(&border)
+                let border_brush = border
+                    .and_then(|border| item_renderer.platform_brush_for_color(&border))
                     .map(|brush| RectangleBorder { brush, width: border_width });
                 item_renderer.fill_rectangle(bg_rect, fill_brush, radius, border_brush);
             }
@@ -795,6 +822,7 @@ impl Layout {
         default_stroke_brush: Option<<R as GlyphRenderer>::PlatformBrush>,
         default_text_color: Color,
         selection: Option<&SelectionRendering<'_, R>>,
+        code_background: InlineCodeBackground,
     ) {
         // Compute the cut once: explicit `\n` breaks produce one paragraph each, but they must
         // elide as a single block (drop lines below the box, ellipsis on the last visible one).
@@ -836,6 +864,7 @@ impl Layout {
                 &default_stroke_brush,
                 default_text_color,
                 selection,
+                code_background,
             );
         }
     }

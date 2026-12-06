@@ -1,0 +1,46 @@
+// Copyright © Tetogram contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
+// Tetogram: the look of inline `code` in a `StyledText`. From the top: the default (a smaller
+// font on a translucent capsule); code at the size of the text, in a color of its own and
+// without a background, as Telegram Desktop draws it; and a plain fill instead of the capsule.
+// The test fonts map monospace to the text font, so the last row gives the code a size of its
+// own: the background goes under the runs shaped for the code.
+// Skia font rendering is not consistent across platforms
+//ignore:skia
+// The embedded bitmap fonts of the software renderer draw no inline code capsule.
+//ignore: software-embed-assets
+// SIZE=160x72
+
+export component TestCase inherits Window {
+    width: 160px;
+    height: 72px;
+    background: white;
+
+    VerticalLayout {
+        padding: 4px;
+        spacing: 4px;
+        StyledText {
+            default-color: #000;
+            default-font-size: 12px;
+            text: @markdown("Run `make check` now");
+        }
+        StyledText {
+            default-color: #000;
+            default-font-size: 12px;
+            code-font-size: 12px;
+            code-color: #4e7391;
+            code-capsule: false;
+            text: @markdown("Run `make check` now");
+        }
+        StyledText {
+            default-color: #000;
+            default-font-size: 12px;
+            code-font-size: 13px;
+            code-color: #459866;
+            code-capsule: false;
+            code-background: #dde8f0;
+            text: @markdown("Run `make check` now");
+        }
+    }
+}

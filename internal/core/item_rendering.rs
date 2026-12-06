@@ -561,6 +561,11 @@ pub trait RenderString: HasFont {
     fn line_height(self: Pin<&Self>) -> Option<LogicalLength> {
         None
     }
+    /// Tetogram: the font size and the color of inline `code` (`code-font-size` and `code-color`
+    /// of a `StyledText`). Like `stroke`, it's baked into the shaped glyphs.
+    fn inline_code_style(self: Pin<&Self>) -> InlineCodeStyle {
+        InlineCodeStyle::default()
+    }
     /// Whether the renderer only measures the width, so a layout shaped with any line height serves.
     fn measures_width_only(self: Pin<&Self>) -> bool {
         false
@@ -571,6 +576,37 @@ pub trait RenderString: HasFont {
     fn trailing_box(self: Pin<&Self>) -> Option<LogicalSize> {
         None
     }
+}
+
+/// Tetogram: how inline `code` of a styled text is shaped.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct InlineCodeStyle {
+    /// The font size, or `None` for 0.85 of the size of the text around it.
+    pub font_size: Option<LogicalLength>,
+    /// The color of the glyphs, or `None` for the color of the text around them.
+    pub color: Option<Color>,
+}
+
+impl InlineCodeStyle {
+    /// From the `code-font-size` and `code-color` property values: zero, negative and
+    /// non-finite sizes and transparent colors mean the defaults.
+    pub fn new(font_size: LogicalLength, color: Color) -> Self {
+        let size = font_size.get() as f32;
+        Self {
+            font_size: (size.is_finite() && size > 0.).then_some(font_size),
+            color: (color.alpha() > 0).then_some(color),
+        }
+    }
+}
+
+/// Tetogram: what is drawn under the inline `code` of a styled text.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum InlineCodeBackground {
+    /// A translucent rounded capsule with a border, in grays that suit the color of the text.
+    #[default]
+    Capsule,
+    /// A rounded fill of this color without a border; nothing for a transparent color.
+    Fill(Color),
 }
 
 /// Tetogram: maps a `line-height` property value to [`RenderString::line_height`].
@@ -618,6 +654,9 @@ impl RenderString for TextForWidth<'_> {
     fn line_height(self: Pin<&Self>) -> Option<LogicalLength> {
         None
     }
+    fn inline_code_style(self: Pin<&Self>) -> InlineCodeStyle {
+        self.0.inline_code_style()
+    }
     fn measures_width_only(self: Pin<&Self>) -> bool {
         true
     }
@@ -662,6 +701,11 @@ pub trait RenderText: RenderString {
     /// Tetogram: the link under the mouse, drawn underlined (links are not underlined at rest).
     fn hovered_link(self: Pin<&Self>) -> Option<HoveredLink> {
         None
+    }
+    /// Tetogram: what is drawn under inline `code` (`code-capsule` and `code-background` of a
+    /// `StyledText`).
+    fn inline_code_background(self: Pin<&Self>) -> InlineCodeBackground {
+        InlineCodeBackground::Capsule
     }
 }
 

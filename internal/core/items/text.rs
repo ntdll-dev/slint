@@ -258,6 +258,11 @@ pub struct StyledTextItem {
     /// Tetogram: the height of every line (`historyTextStyle.lineHeight`); zero for the
     /// natural one.
     pub line_height: Property<LogicalLength>,
+    /// Tetogram: the look of inline `code`; see `InlineCodeStyle` and `InlineCodeBackground`.
+    pub code_font_size: Property<LogicalLength>,
+    pub code_color: Property<Color>,
+    pub code_capsule: Property<bool>,
+    pub code_background: Property<Color>,
     pub link_clicked: Callback<StringArg>,
     pub link_color: Property<Color>,
     pub selectable: Property<bool>,
@@ -568,6 +573,10 @@ impl RenderString for StyledTextItem {
         crate::item_rendering::resolve_line_height(self.line_height())
     }
 
+    fn inline_code_style(self: Pin<&Self>) -> crate::item_rendering::InlineCodeStyle {
+        crate::item_rendering::InlineCodeStyle::new(self.code_font_size(), self.code_color())
+    }
+
     fn trailing_box(self: Pin<&Self>) -> Option<LogicalSize> {
         let width = self.trailing_width();
         (width.get() > 0 as Coord).then(|| {
@@ -613,6 +622,14 @@ impl RenderText for StyledTextItem {
 
     fn hovered_link(self: Pin<&Self>) -> Option<crate::item_rendering::HoveredLink> {
         Self::FIELD_OFFSETS.hovered_link().apply_pin(self).get()
+    }
+
+    fn inline_code_background(self: Pin<&Self>) -> crate::item_rendering::InlineCodeBackground {
+        if self.code_capsule() {
+            crate::item_rendering::InlineCodeBackground::Capsule
+        } else {
+            crate::item_rendering::InlineCodeBackground::Fill(self.code_background())
+        }
     }
 }
 

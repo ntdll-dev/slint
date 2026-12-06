@@ -46,6 +46,8 @@ pub(super) struct LayoutWithoutLineBreaksBuilder {
     /// Tetogram: the room kept after the last character, in physical pixels.
     /// See [`super::trailing_box`].
     trailing_box: Option<PhysicalSize>,
+    /// Tetogram: the font size and color of inline `code`.
+    inline_code: crate::item_rendering::InlineCodeStyle,
 }
 
 impl LayoutWithoutLineBreaksBuilder {
@@ -71,6 +73,7 @@ impl LayoutWithoutLineBreaksBuilder {
             pixel_size,
             overflow_wrap_anywhere: true,
             trailing_box: None,
+            inline_code: Default::default(),
         }
     }
 
@@ -120,6 +123,16 @@ impl LayoutWithoutLineBreaksBuilder {
             line_height_ratio(font_ctx, font_request, self.line_height_factor)
         })?;
         Some(ratio * (self.pixel_size * self.scale_factor).get())
+    }
+
+    /// Tetogram: shapes inline `code` with `style` rather than at 0.85 of the font size in the
+    /// color of the text around it.
+    pub(super) fn with_inline_code_style(
+        mut self,
+        style: crate::item_rendering::InlineCodeStyle,
+    ) -> Self {
+        self.inline_code = style;
+        self
     }
 
     /// Tetogram: keeps `size` (logical pixels) free after the last character of the text.
@@ -283,12 +296,25 @@ impl LayoutWithoutLineBreaksBuilder {
                         // Inline `code` reads as slightly smaller text on top of a
                         // translucent capsule (drawn separately in `TextParagraph::draw`),
                         // matching the convention used by common markdown renderers.
-                        builder.push(
-                            parley::StyleProperty::FontSize(
-                                self.pixel_size.get() * INLINE_CODE_FONT_SCALE,
-                            ),
-                            span.range,
-                        );
+                        // Tetogram: unless the item gives it a size (and a color) of its own.
+                        let font_size = self
+                            .inline_code
+                            .font_size
+                            .map_or(self.pixel_size.get() * INLINE_CODE_FONT_SCALE, |size| {
+                                size.get()
+                            });
+                        builder
+                            .push(parley::StyleProperty::FontSize(font_size), span.range.clone());
+                        if let Some(color) = self.inline_code.color {
+                            builder.push(
+                                parley::StyleProperty::Brush(Brush {
+                                    override_fill_color: Some(color),
+                                    stroke: self.stroke,
+                                    link_color: None,
+                                }),
+                                span.range,
+                            );
+                        }
                     }
                     Style::Underline => {
                         builder.push(parley::StyleProperty::Underline(true), span.range);
@@ -457,6 +483,7 @@ pub(super) fn shaping_builder(
     )
     .with_line_height(text.line_height())
     .with_trailing_box(super::trailing_box::trailing_box(text))
+    .with_inline_code_style(text.inline_code_style())
 }
 
 /// The builder for measuring content widths, without an item to derive one from.

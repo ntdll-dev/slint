@@ -1,0 +1,58 @@
+// Copyright © Tetogram contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
+// Tetogram: `code-font-size` sets the size of inline `code` in a `StyledText` (zero keeps 0.85
+// of the size of the text): a bigger code font widens the text, and the default doesn't
+// change it. `code-color`, `code-capsule` and `code-background` change only how it is drawn.
+
+import "../../../demos/printerdemo/ui/fonts/Inter-24pt-Regular.ttf";
+
+export component TestCase inherits Window {
+    width: 400px;
+    height: 300px;
+    default-font-family: "Inter 24pt";
+    default-font-size: 13px;
+
+    plain := StyledText {
+        text: @markdown("Run `make check` now");
+    }
+    zero := StyledText {
+        text: @markdown("Run `make check` now");
+        code-font-size: 0px;
+    }
+    bigger := StyledText {
+        text: @markdown("Run `make check` now");
+        code-font-size: 26px;
+    }
+    drawn := StyledText {
+        text: @markdown("Run `make check` now");
+        code-color: #4e7391;
+        code-capsule: false;
+        code-background: #dde8f0;
+    }
+
+    out property <bool> test-default: zero.preferred-width == plain.preferred-width
+        && zero.preferred-height == plain.preferred-height;
+    out property <bool> test-size: bigger.preferred-width > plain.preferred-width
+        && bigger.preferred-height > plain.preferred-height;
+    out property <bool> test-drawing: drawn.preferred-width == plain.preferred-width
+        && drawn.preferred-height == plain.preferred-height;
+    out property <bool> test: test-default && test-size && test-drawing;
+}
+
+/*
+```rust
+let instance = TestCase::new().unwrap();
+assert!(instance.get_test_default());
+assert!(instance.get_test_size());
+assert!(instance.get_test_drawing());
+```
+
+```cpp
+auto handle = TestCase::create();
+const TestCase &instance = *handle;
+assert(instance.get_test_default());
+assert(instance.get_test_size());
+assert(instance.get_test_drawing());
+```
+*/

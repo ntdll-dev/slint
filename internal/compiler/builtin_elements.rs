@@ -1304,6 +1304,21 @@ fn build(l: &mut Loader) {
         /// line height.
         /// \default 0
         in property <length> line-height;
+        /// Tetogram: the font size of inline `code`. Zero takes 0.85 of the size of the text
+        /// around it.
+        /// \default 0
+        in property <length> code-font-size;
+        /// Tetogram: the color of inline `code`. Transparent takes the color of the text around it.
+        /// \default transparent
+        in property <color> code-color;
+        /// Tetogram: whether a translucent rounded capsule with a border, in grays that suit the
+        /// color of the text, is drawn under inline `code`. Without it, `code-background` is.
+        /// \default true
+        in property <bool> code-capsule: true;
+        /// Tetogram: a rounded fill without a border drawn under inline `code` when
+        /// `code-capsule` is false. Transparent draws nothing.
+        /// \default transparent
+        in property <color> code-background;
         /// The styled text rendered, using CommonMark markup with additional HTML tags for styling.
         /// \default ""
         in property <styled-text> text;

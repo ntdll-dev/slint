@@ -139,6 +139,8 @@ pub use super::DEFAULT_FONT_SIZE;
 
 mod cache;
 mod draw;
+#[cfg(test)]
+mod inline_code_tests;
 mod layout;
 #[cfg(test)]
 mod line_height_tests;
@@ -267,6 +269,7 @@ pub fn draw_text(
     let text_color = text.color().color();
     let text_selection = text.selection();
     let hovered_link = text.hovered_link();
+    let code_background = text.inline_code_background();
 
     let _ = with_render_text_layout(
         scale_factor,
@@ -313,6 +316,7 @@ pub fn draw_text(
                     platform_stroke_brush,
                     text_color,
                     selection.as_ref(),
+                    code_background,
                 );
                 if let Some(link) = &hovered_link {
                     layout.draw_link_underline(item_renderer, link, text_color);
@@ -593,6 +597,7 @@ pub fn draw_text_input(
                     None,
                     text_color,
                     selection.as_ref(),
+                    Default::default(),
                 );
 
                 if let Some((cursor_pos, cursor_width)) = cursor {
@@ -701,7 +706,8 @@ fn text_content_widths_impl(
     let compute = || {
         let layout_builder =
             shaping::content_widths_builder(text_item.font_request(item_rc), scale_factor)
-                .with_trailing_box(trailing_box::trailing_box(text_item));
+                .with_trailing_box(trailing_box::trailing_box(text_item))
+                .with_inline_code_style(text_item.inline_code_style());
         let text = text_item.text();
         let line_limit = text_item.line_limit();
 

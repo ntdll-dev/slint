@@ -1631,6 +1631,8 @@ fn visit_implicit_layout_info_dependencies(
             // A line dropped by the limit is also excluded from the content widths, so
             // `max-lines` is a dependency of both orientations, not just the height.
             vis(&NamedReference::new(item, SmolStr::new_static("max-lines")).into(), N);
+            // Tetogram: the font size of inline code changes both the width and the height.
+            vis(&NamedReference::new(item, SmolStr::new_static("code-font-size")).into(), N);
         }
 
         _ => (),
