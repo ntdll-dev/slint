@@ -583,9 +583,13 @@ impl<'a, T: ItemRenderer + ItemRendererFeatures> PartialRenderer<'a, T> {
                         let geometry_changed = !cached_geom.same_geometry(&new_geom);
                         if ItemRef::downcast_pin::<Clip>(item).is_some()
                             || ItemRef::downcast_pin::<Opacity>(item).is_some()
+                            || ItemRef::downcast_pin::<Layer>(item).is_some()
                         {
                             // When the opacity or the clip change, this will impact all the children, including
                             // the ones outside the element, regardless if they are themselves dirty or not.
+                            // A layer that a renderer caches draws its children itself, past the partial
+                            // renderer, so its children never get trackers of their own: a change in any of
+                            // them only shows as the layer's tracker being dirty.
                             new_state.must_refresh_children |= rendering_dirty || geometry_changed;
 
                             if rendering_dirty {

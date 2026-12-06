@@ -23,3 +23,4 @@ This is a fork of [Slint](https://github.com/slint-ui/slint) used by
 - `core: images inside StyledText (StyledTextStyle::Image, drawn by femtovg, skia and software)`
 - `tests: images inside StyledText drawn by FemtoVG, Skia and the software renderer`
 - `core: Window::set_non_drawing_rendering_notifier (renderers keep partial rendering with it)`
+- `core: partial renderer repaints all children of a changed Layer`
