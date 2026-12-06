@@ -434,22 +434,27 @@ impl Item for StyledTextItem {
             // A selection under way ends when `selectable` goes.
             self.mouse_selection.take();
         }
+        // Tetogram: without a selection, only the links take the mouse. Elsewhere the text lets
+        // the events through to what is under it, as a `Text` does: a press on a chat preview
+        // drawn over the `TouchArea` of its row reaches the row.
         match event {
             #[cfg(feature = "shared-parley")]
             MouseEvent::Released { position, button: PointerEventButton::Left, .. } => {
-                if let Some(link) = find_link(position) {
-                    *cursor = super::MouseCursorInner::BuiltIn(super::BuiltInMouseCursor::Pointer);
-                    Self::FIELD_OFFSETS.link_clicked().apply_pin(self).call(&(link.into(),));
-                }
+                let Some(link) = find_link(position) else {
+                    return InputEventResult::EventIgnored;
+                };
+                *cursor = super::MouseCursorInner::BuiltIn(super::BuiltInMouseCursor::Pointer);
+                Self::FIELD_OFFSETS.link_clicked().apply_pin(self).call(&(link.into(),));
                 InputEventResult::EventAccepted
             }
             #[cfg(feature = "shared-parley")]
             MouseEvent::Moved { position, .. }
             | MouseEvent::Pressed { position, .. }
             | MouseEvent::Released { position, .. } => {
-                if find_link(position).is_some() {
-                    *cursor = super::MouseCursorInner::BuiltIn(super::BuiltInMouseCursor::Pointer);
+                if find_link(position).is_none() {
+                    return InputEventResult::EventIgnored;
                 }
+                *cursor = super::MouseCursorInner::BuiltIn(super::BuiltInMouseCursor::Pointer);
                 InputEventResult::EventAccepted
             }
             _ => InputEventResult::EventIgnored,

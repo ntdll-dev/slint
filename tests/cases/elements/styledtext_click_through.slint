@@ -1,0 +1,116 @@
+// Copyright © Tetogram contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
+// Tetogram: a `StyledText` without a selection takes the mouse only over its links. A click on
+// its text away from a link goes to the `TouchArea` under it, as through a `Text` (a chat
+// preview drawn over the row it opens); a click on a link calls `link-clicked` only. A
+// selectable one keeps the presses on its text for the selection.
+
+import "../../../demos/printerdemo/ui/fonts/Inter-24pt-Regular.ttf";
+
+export component TestCase inherits Window {
+    width: 400px;
+    height: 200px;
+
+    in-out property <int> row-clicks;
+    in-out property <int> selectable-row-clicks;
+    in-out property <string> clicked-link-url;
+
+    TouchArea {
+        y: 0;
+        height: 100px;
+        clicked => {
+            root.row-clicks += 1;
+        }
+    }
+
+    plain := StyledText {
+        x: 0;
+        y: 0;
+        width: 400px;
+        default-font-family: "Inter 24pt";
+        default-font-size: 20px;
+        text: @markdown("plain [link](https://slint.dev)");
+        link-clicked(url) => {
+            root.clicked-link-url = url;
+        }
+    }
+
+    TouchArea {
+        y: 100px;
+        height: 100px;
+        clicked => {
+            root.selectable-row-clicks += 1;
+        }
+    }
+
+    StyledText {
+        x: 0;
+        y: 100px;
+        width: 400px;
+        default-font-family: "Inter 24pt";
+        default-font-size: 20px;
+        text: @markdown("selectable");
+        selectable: true;
+    }
+
+    // The size of the first text, to click on its first word and on its link at the end.
+    out property <length> text-height: plain.preferred-height;
+    out property <length> text-width: plain.preferred-width;
+}
+
+/*
+```rust
+let instance = TestCase::new().unwrap();
+let height = instance.get_text_height();
+let width = instance.get_text_width();
+assert!(height > 10.0 && width > 70.0, "{width}x{height}");
+
+// On "plain": the row under the text.
+slint_testing::send_mouse_click(&instance, 10.0, height / 2.0);
+assert_eq!(instance.get_row_clicks(), 1);
+assert_eq!(instance.get_clicked_link_url(), "");
+
+// Below the text, still over the row (time passes first: clicks in quick succession count as
+// double clicks).
+slint_testing::mock_elapsed_time(1000);
+slint_testing::send_mouse_click(&instance, 10.0, height + 20.0);
+assert_eq!(instance.get_row_clicks(), 2);
+
+// On "link": the link, not the row.
+slint_testing::mock_elapsed_time(1000);
+slint_testing::send_mouse_click(&instance, width - 10.0, height / 2.0);
+assert_eq!(instance.get_clicked_link_url(), "https://slint.dev");
+assert_eq!(instance.get_row_clicks(), 2);
+
+// On a selectable text: the selection takes the press.
+slint_testing::mock_elapsed_time(1000);
+slint_testing::send_mouse_click(&instance, 10.0, 100.0 + height / 2.0);
+assert_eq!(instance.get_selectable_row_clicks(), 0);
+```
+
+```cpp
+auto handle = TestCase::create();
+const TestCase &instance = *handle;
+float height = instance.get_text_height();
+float width = instance.get_text_width();
+assert(height > 10. && width > 70.);
+
+slint_testing::send_mouse_click(&instance, 10., height / 2.);
+assert_eq(instance.get_row_clicks(), 1);
+assert_eq(instance.get_clicked_link_url(), "");
+
+slint_testing::mock_elapsed_time(1000);
+slint_testing::send_mouse_click(&instance, 10., height + 20.);
+assert_eq(instance.get_row_clicks(), 2);
+
+slint_testing::mock_elapsed_time(1000);
+slint_testing::send_mouse_click(&instance, width - 10., height / 2.);
+assert_eq(instance.get_clicked_link_url(), "https://slint.dev");
+assert_eq(instance.get_row_clicks(), 2);
+
+slint_testing::mock_elapsed_time(1000);
+slint_testing::send_mouse_click(&instance, 10., 100. + height / 2.);
+assert_eq(instance.get_selectable_row_clicks(), 0);
+```
+*/
