@@ -49,6 +49,88 @@ impl DamageHistory {
     }
 }
 
+/// Whether the frames of a resize are drawn through the partial renderer.
+///
+/// A resized frame is repainted whole either way. Drawn through the partial renderer, it keeps
+/// the cached geometry of the items current, and the children trackers skip the subtrees that
+/// the resize leaves where they were: when only part of the tree moves (only the width
+/// changes, and a column of fixed width stays put), that costs less than drawing without it,
+/// and the frames after the resize have little left to compare. When most of the tree moves,
+/// comparing every item is wasted work; such frames are drawn as without partial repainting,
+/// and the first frame at the new size compares the items with the cache.
+///
+/// The frames tell which case it is: a tracked resize frame that visits more than half of the
+/// items known to the cache turns tracking off, and the first frame after untracked resize
+/// frames, which compares the items with what they were before the resize, turns it back on
+/// when it visits at most half of them.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum ResizeTracking {
+    /// Resize frames go through the partial renderer.
+    #[default]
+    Track,
+    /// Resize frames are drawn without the partial renderer.
+    Skip,
+    /// Like `Skip`, and resize frames were drawn so since the last frame through the partial
+    /// renderer: the next one decides again.
+    Skipped,
+}
+
+impl ResizeTracking {
+    pub fn tracks(self) -> bool {
+        self == Self::Track
+    }
+
+    /// After a resize frame drawn without the partial renderer.
+    pub fn after_untracked_resize(self) -> Self {
+        Self::Skipped
+    }
+
+    /// After a frame drawn through the partial renderer (a resize one when `tracked_resize`),
+    /// whose dirty region computation visited `visited` items of the `known` ones the cache had.
+    pub fn after_partial_frame(self, tracked_resize: bool, visited: usize, known: usize) -> Self {
+        // The first frame visits everything there is to know.
+        if known == 0 {
+            return self;
+        }
+        let pays = visited * 2 <= known;
+        match self {
+            Self::Track if tracked_resize => {
+                if pays {
+                    Self::Track
+                } else {
+                    Self::Skip
+                }
+            }
+            Self::Skipped => {
+                if pays {
+                    Self::Track
+                } else {
+                    Self::Skip
+                }
+            }
+            other => other,
+        }
+    }
+}
+
+#[test]
+fn resize_tracking() {
+    use ResizeTracking::*;
+    // The first frame, a resize from nothing, decides nothing.
+    assert_eq!(Track.after_partial_frame(true, 3000, 0), Track);
+    // A resize that moves part of the tree keeps being tracked, one that moves most of it not.
+    assert_eq!(Track.after_partial_frame(true, 300, 3000), Track);
+    assert_eq!(Track.after_partial_frame(true, 2900, 3000), Skip);
+    // Frames at the same size don't change it.
+    assert_eq!(Track.after_partial_frame(false, 2900, 3000), Track);
+    assert_eq!(Skip.after_partial_frame(false, 10, 3000), Skip);
+    // After untracked resize frames, the first frame at the new size decides.
+    let skipped = Skip.after_untracked_resize().after_untracked_resize();
+    assert_eq!(skipped, Skipped);
+    assert_eq!(skipped.after_partial_frame(false, 2900, 3000), Skip);
+    assert_eq!(skipped.after_partial_frame(false, 300, 3000), Track);
+}
+
 /// How to show what's repainted, from `SLINT_DEBUG_PARTIAL`.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum DebugMode {

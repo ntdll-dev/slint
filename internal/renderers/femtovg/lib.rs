@@ -172,6 +172,9 @@ pub struct FemtoVGRenderer<B: GraphicsBackend> {
     damage_history: RefCell<partial::DamageHistory>,
     /// The surface size and scale factor of the last frame presented: a change repaints all.
     last_frame_geometry: Cell<Option<(i_slint_core::api::PhysicalSize, f32)>>,
+    /// Whether the frames of a resize go through the partial renderer, see
+    /// [`partial::ResizeTracking`].
+    resize_tracking: Cell<partial::ResizeTracking>,
     partial_debug: partial::DebugMode,
     frame_count: Cell<u32>,
     // Last field, so that it's dropped last and for example the OpenGL context exists and is current when destroying the FemtoVG canvas
@@ -198,6 +201,7 @@ impl<B: GraphicsBackend> FemtoVGRenderer<B> {
             partial_rendering_state,
             damage_history: Default::default(),
             last_frame_geometry: Cell::new(None),
+            resize_tracking: Default::default(),
             partial_debug: partial::DebugMode::from_env(),
             frame_count: Cell::new(0),
             graphics_backend,
@@ -263,13 +267,25 @@ impl<B: GraphicsBackend> FemtoVGRenderer<B> {
             .filter(|_| render_target == femtovg::RenderTarget::Screen);
         // After a resize or with a drawing notifier, nothing is known about the difference with
         // the frame before: the whole frame is drawn, and the buffer's age doesn't matter.
-        let can_repaint_part = partial_state.is_some() && {
-            let geometry = (surface_size, window_inner.scale_factor());
-            let same_geometry = self.last_frame_geometry.replace(Some(geometry)) == Some(geometry);
-            same_geometry
-                && rotation_angle_degrees == 0.
-                && translation == (0., 0.)
-                && !self.rendering_notifier_may_draw.get()
+        let (can_repaint_part, track_resize, resized) = match partial_state {
+            Some(_)
+                if rotation_angle_degrees == 0.
+                    && translation == (0., 0.)
+                    && !self.rendering_notifier_may_draw.get() =>
+            {
+                let geometry = (surface_size, window_inner.scale_factor());
+                let same_geometry =
+                    self.last_frame_geometry.replace(Some(geometry)) == Some(geometry);
+                // A frame of a resize is drawn through the partial renderer only when that pays,
+                // see `partial::ResizeTracking`.
+                let track = !same_geometry && self.resize_tracking.get().tracks();
+                (same_geometry, track, !same_geometry)
+            }
+            Some(_) => {
+                self.last_frame_geometry.set(Some((surface_size, window_inner.scale_factor())));
+                (false, false, false)
+            }
+            None => (false, false, false),
         };
         let buffer_age =
             if can_repaint_part { self.graphics_backend.buffer_age(&surface) } else { 0 };
@@ -397,10 +413,15 @@ impl<B: GraphicsBackend> FemtoVGRenderer<B> {
                 let metrics;
                 let mut passes: Vec<partial::DeviceRect> = Vec::new();
 
-                if let Some(partial_state) = partial_state.filter(|_| can_repaint_part) {
+                if let Some(partial_state) =
+                    partial_state.filter(|_| can_repaint_part || track_resize)
+                {
+                    let known_items = partial_state.cached_items();
                     let mut partial_renderer = partial_state.create_partial_renderer(item_renderer);
 
-                    let missed = self.damage_history.borrow().region_for_age(buffer_age);
+                    let missed = can_repaint_part
+                        .then(|| self.damage_history.borrow().region_for_age(buffer_age))
+                        .flatten();
 
                     let logical_window_size = i_slint_core::lengths::logical_size_from_api(
                         window_size.to_logical(window_inner.scale_factor()),
@@ -412,6 +433,14 @@ impl<B: GraphicsBackend> FemtoVGRenderer<B> {
                         logical_window_size,
                         Some(missed.clone().unwrap_or_else(|| whole_window.into())),
                     );
+
+                    // How much of the tree this frame visited tells whether drawing a resize
+                    // through the partial renderer pays.
+                    self.resize_tracking.set(self.resize_tracking.get().after_partial_frame(
+                        track_resize,
+                        partial_renderer.visited_items(),
+                        known_items,
+                    ));
 
                     let mut history = self.damage_history.borrow_mut();
                     if missed.is_some() {
@@ -457,8 +486,9 @@ impl<B: GraphicsBackend> FemtoVGRenderer<B> {
                         }
                     } else {
                         // A buffer of unknown age is repainted as a whole, but the frame
-                        // differs from the previous one only by what changed.
-                        history.push(Some(this_frame));
+                        // differs from the previous one only by what changed. A resized one
+                        // differs as a whole.
+                        history.push(can_repaint_part.then_some(this_frame));
                         if self.partial_debug == partial::DebugMode::Log {
                             i_slint_core::debug_log!(
                                 "FemtoVG: buffer age {buffer_age}, repainting all"
@@ -508,6 +538,10 @@ impl<B: GraphicsBackend> FemtoVGRenderer<B> {
                         // doesn't know this one).
                         self.damage_history.borrow_mut().push(None);
                         history_pushed = true;
+                        if resized {
+                            self.resize_tracking
+                                .set(self.resize_tracking.get().after_untracked_resize());
+                        }
                     }
                     let mut item_renderer = item_renderer;
                     clear(None);

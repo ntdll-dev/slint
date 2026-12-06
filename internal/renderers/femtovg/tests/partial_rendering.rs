@@ -412,12 +412,16 @@ fn change(scene: &Scene, window: &TestWindow, step: usize) {
         17 => scene.set_box_x(20.),
         18 => scene.set_label("Hello again".into()),
         19 => scene.set_layer_child(slint::Color::from_rgb_u8(0, 0, 200)),
+        // Two more resizes: whether the partial renderer draws them depends on how much of the
+        // scene they move (the scale change above moved all of it).
+        21 => window.set_size(PhysicalSize::new(260, 190).into()),
+        23 => window.set_size(PhysicalSize::new(300, 210).into()),
         // Fractional positions, whose anti-aliased edges reach into the next pixel.
         n => scene.set_box_x(10.3 + (n % 7) as f32 * 9.45),
     }
 }
 
-const STEPS: usize = 26;
+const STEPS: usize = 30;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Notifier {

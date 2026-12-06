@@ -1288,6 +1288,12 @@ impl PartialRenderingState {
         drop(released);
     }
 
+    /// Tetogram: the number of items the cache knows (that were visited at least once and still
+    /// exist).
+    pub fn cached_items(&self) -> usize {
+        self.partial_cache.borrow().slab.len()
+    }
+
     /// Clears the partial rendering cache. Use this for example when the entire underlying window surface changes.
     pub fn clear_cache(&self) {
         self.partial_cache.borrow_mut().clear();
