@@ -41,3 +41,4 @@ This is a fork of [Slint](https://github.com/slint-ui/slint) used by
 - `core: AnchoredListView stick-to-start (a chat list at its start stays there, the row at the top edge moving up keeps the pixel position)`
 - `feat(core): StyledText line-height (one height for every line, as Telegram Desktop lays text out)`
 - `feat(core): StyledText inline code size, color and background (code-font-size, code-color, code-capsule, code-background)`
+- `feat(software): hinted glyph outlines like FemtoVG and FreeType hintslight; text metrics bench`

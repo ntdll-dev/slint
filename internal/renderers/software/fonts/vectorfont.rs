@@ -17,6 +17,29 @@ use i_slint_core::textlayout::{Glyph, TextShaper};
 
 use super::{RenderableVectorGlyph, VectorGlyphPixels};
 
+/// Tetogram: whether glyph outlines are hinted before they are rasterized, as FemtoVG does (its
+/// swash rasterizer) and as FreeType does with `hintslight` for Telegram Desktop on Linux. The
+/// hinting of swash leaves the advances alone (skrifa's smooth mode with linear metrics): it
+/// moves the outline points vertically only, onto the pixel grid the font's instructions ask for
+/// (the baseline, the x-height and the cap height), which makes horizontal strokes sharp.
+/// `SLINT_SOFTWARE_GLYPH_HINTING=0` turns it off, for comparisons.
+fn glyph_hinting() -> bool {
+    #[cfg(feature = "std")]
+    {
+        static HINTING: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *HINTING.get_or_init(|| {
+            !matches!(
+                std::env::var("SLINT_SOFTWARE_GLYPH_HINTING").as_deref(),
+                Ok("0" | "off" | "false" | "no")
+            )
+        })
+    }
+    #[cfg(not(feature = "std"))]
+    {
+        true
+    }
+}
+
 // A length in font design space.
 struct FontUnit;
 type FontLength = euclid::Length<i32, FontUnit>;
@@ -263,6 +286,7 @@ impl VectorFont {
                 let mut scaler = ctx
                     .builder(font_ref)
                     .size(self.pixel_size.get() as f32)
+                    .hint(glyph_hinting())
                     .normalized_coords(&self.normalized_coords)
                     .build();
                 // Faux italic, for fonts fontique picked as the closest match to an `italic`

@@ -63,6 +63,10 @@ slint = { path = "../../../api/rs/slint", default-features = false, features = [
 # Offscreen OpenGL for the partial rendering test (tests/partial_rendering.rs).
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 glutin = { workspace = true, features = ["egl"] }
+# The text metrics example (examples/text_metrics.rs): PNG files, and the software renderer to
+# compare with.
+image = { workspace = true }
+i-slint-renderer-software = { workspace = true, features = ["std"] }
 
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ["cfg(slint_nightly_test)"] }
