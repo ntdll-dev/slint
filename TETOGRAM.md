@@ -44,3 +44,21 @@ This is a fork of [Slint](https://github.com/slint-ui/slint) used by
 - `feat(software): hinted glyph outlines like FemtoVG and FreeType hintslight; text metrics bench`
 - `feat(winit): port the winit backend to winit 0.31 with native drag and drop (upstream feature/winit-0.31)`
 - `build(winit): winit, winit-wayland and winit-x11 0.31.0-beta.4 (reworked data transfer, X11 drag state reset)`
+- `docs: winit 0.31 notes in TETOGRAM.md (AccessKit disabled, native popups on a side branch, what Wayland needs checked)`
+
+## winit 0.31
+
+The winit backend runs on winit `=0.31.0-beta.4` (winit-wayland and winit-x11 too), ported from
+upstream's `feature/winit-0.31` branch (see the commit message of the port for the upstream
+commits). glutin and glutin-winit come from https://github.com/slint-ui/glutin at `310aa11cf0`
+(winit 0.31.0-beta.4).
+
+- **AccessKit is disabled**, as on upstream's branch: `accesskit_winit` has no release for
+  winit 0.31 yet (0.34.2 needs winit 0.30). The `accessibility` feature only builds the core
+  part; `enable_accesskit` in `internal/backends/winit/build.rs` is `false`. Re-enable it with
+  an `accesskit_winit` release for winit 0.31.
+- **Native popup windows are not on master**: upstream's `54f6e0d1d` (a `PopupWindow` in its own
+  native window on Wayland, Windows and macOS) changes how Tetogram's menus are shown on Wayland
+  and could not be checked here; it is kept on the branch `winit-031-native-popups`, one commit on top of the port.
+- Not checked on Wayland in the fork's CI or tests (no headless compositor): incoming drops from
+  a file manager, outgoing drags with an image, IME, fractional scale, frame throttling.
