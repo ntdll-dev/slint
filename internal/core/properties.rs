@@ -1402,6 +1402,18 @@ impl<const NEEDS_SET_DIRTY: bool, DirtyHandler: PropertyDirtyHandler>
         });
     }
 
+    /// Tetogram: registers this property tracker as a dependency of `other`, as if `other` had
+    /// read it during its last evaluation, without evaluating `other` anew.
+    pub fn register_as_dependency_of<const OTHER_NEEDS_SET_DIRTY: bool, OtherDirtyHandler>(
+        self: Pin<&Self>,
+        other: Pin<&PropertyTracker<OTHER_NEEDS_SET_DIRTY, OtherDirtyHandler>>,
+    ) {
+        let holder_ptr = &raw const other.holder as *const BindingHolder;
+        current_binding_storage::set(Some(holder_ptr), || {
+            self.register_as_dependency_to_current_binding()
+        });
+    }
+
     /// Any of the properties accessed during the last evaluation of the closure called
     /// from the last call to evaluate is potentially dirty.
     pub fn is_dirty(&self) -> bool {
@@ -1564,6 +1576,44 @@ fn test_nested_property_trackers() {
     prop.as_ref().set(100);
     assert!(tracker2.as_ref().is_dirty());
     assert!(!tracker1.as_ref().is_dirty());
+}
+
+/// Tetogram: a tracker registered to another one afterwards marks it dirty like a nested one,
+/// and the registration stays until the other one is evaluated anew.
+#[test]
+fn test_property_tracker_registered_afterwards() {
+    let outer_tracker = Box::pin(PropertyTracker::<true, ()>::default());
+    let inner_tracker = Box::pin(<PropertyTracker>::default());
+    let other = Box::pin(Property::new(1));
+    let prop = Box::pin(Property::new(42));
+
+    assert_eq!(outer_tracker.as_ref().evaluate(|| other.as_ref().get()), 1);
+    assert_eq!(inner_tracker.as_ref().evaluate(|| prop.as_ref().get()), 42);
+    inner_tracker.as_ref().register_as_dependency_of(outer_tracker.as_ref());
+    assert!(!outer_tracker.is_dirty());
+
+    prop.as_ref().set(1);
+    assert!(inner_tracker.is_dirty());
+    assert!(outer_tracker.is_dirty());
+
+    // Evaluated anew (without reading the inner tracker), the outer one forgets it.
+    outer_tracker.as_ref().evaluate(|| other.as_ref().get());
+    inner_tracker.as_ref().evaluate(|| prop.as_ref().get());
+    prop.as_ref().set(2);
+    assert!(inner_tracker.is_dirty());
+    assert!(!outer_tracker.is_dirty());
+
+    // Registered within the evaluation of a third tracker, it is still the outer one that
+    // depends on it, and the third one only on what it read.
+    let third = Box::pin(<PropertyTracker>::default());
+    inner_tracker.as_ref().evaluate(|| prop.as_ref().get());
+    third.as_ref().evaluate(|| {
+        other.as_ref().get();
+        inner_tracker.as_ref().register_as_dependency_of(outer_tracker.as_ref());
+    });
+    prop.as_ref().set(3);
+    assert!(outer_tracker.is_dirty());
+    assert!(!third.is_dirty());
 }
 
 #[test]

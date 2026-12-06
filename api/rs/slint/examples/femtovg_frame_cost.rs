@@ -238,6 +238,10 @@ struct Measurement {
     before: Option<Instant>,
     draw_times: Vec<Duration>,
     frame_starts: Vec<Instant>,
+    /// Items visited by the computation of the dirty region: the most in a frame (all of them,
+    /// in the first frame), and the sum over the measured frames.
+    visited_max: usize,
+    visited_sum: usize,
 }
 
 fn main() -> Result<(), slint::PlatformError> {
@@ -277,7 +281,10 @@ fn main() -> Result<(), slint::PlatformError> {
                 match state {
                     slint::RenderingState::BeforeRendering => m.before = Some(Instant::now()),
                     slint::RenderingState::AfterRendering => {
+                        let visited = i_slint_core::partial_renderer::last_visited_items();
+                        m.visited_max = m.visited_max.max(visited);
                         if let (Some(_), Some(before)) = (m.started, m.before.take()) {
+                            m.visited_sum += visited;
                             m.draw_times.push(before.elapsed());
                             m.frame_starts.push(Instant::now());
                         }
@@ -373,6 +380,11 @@ fn main() -> Result<(), slint::PlatformError> {
                 thread_cpu * 1e3 / frames as f64,
                 percentile(0.5),
                 percentile(0.95),
+            );
+            println!(
+                "items visited for the dirty region: {:.0} per frame, {} at most",
+                m.visited_sum as f64 / frames as f64,
+                m.visited_max
             );
             slint::quit_event_loop().ok();
         }

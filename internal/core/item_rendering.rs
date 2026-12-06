@@ -251,8 +251,11 @@ pub fn render_item_children(
 ) {
     let mut actual_visitor =
         |component: &ItemTreeRc, index: u32, item: Pin<ItemRef>| -> VisitChildrenResult {
-            renderer.save_state();
             let item_rc = ItemRc::new(component.clone(), index);
+            if renderer.skip_item_and_children(&item_rc) {
+                return VisitChildrenResult::CONTINUE;
+            }
+            renderer.save_state();
 
             let (do_draw, item_origin, item_size) = renderer.filter_item(&item_rc, window_adapter);
 
@@ -862,6 +865,12 @@ pub trait ItemRenderer {
     fn draw_string(&mut self, string: &str, color: crate::Color);
 
     fn draw_image_direct(&mut self, image: crate::graphics::Image);
+
+    /// Tetogram: whether nothing that the item and its children draw is to be repainted, so
+    /// that [`render_item_children`] can skip them all. Called before [`Self::filter_item`].
+    fn skip_item_and_children(&mut self, _item: &ItemRc) -> bool {
+        false
+    }
 
     /// This is called before it is being rendered (before the draw_* function).
     /// Returns

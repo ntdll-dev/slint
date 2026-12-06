@@ -447,10 +447,11 @@ impl<B: GraphicsBackend> FemtoVGRenderer<B> {
                         if self.partial_debug == partial::DebugMode::Log {
                             let repainted: u64 = passes.iter().map(|r| r.area()).sum();
                             i_slint_core::debug_log!(
-                                "FemtoVG: buffer age {buffer_age}, repainting {:.2}% in {} pass(es)",
+                                "FemtoVG: buffer age {buffer_age}, repainting {:.2}% in {} pass(es), {} items visited",
                                 repainted as f64 * 100.
                                     / (surface_size.width as f64 * surface_size.height as f64),
-                                passes.len()
+                                passes.len(),
+                                partial_renderer.visited_items()
                             );
                         }
                     } else {

@@ -2098,3 +2098,145 @@ fn destroy_never_rendered_item() {
     // The instance is destroyed without ever having been rendered: nothing repaints.
     do_test_no_repaint(&window);
 }
+
+/// Tetogram: the computation of the dirty region visits the children of an item only when
+/// something in them changed (their children tracker is dirty), or they moved. Changes deep in a
+/// big tree, repeated, in rows that come and go, after frames that skipped them, still repaint
+/// exactly what changed.
+#[test]
+fn unchanged_subtrees_are_skipped() {
+    slint::slint! {
+        #[edition = "1.19"]
+        export struct Row { color: color, wide: bool }
+        export component Ui inherits Window {
+            in property <[Row]> rows;
+            in property <color> still-color: gray;
+            in property <length> list-x: 200phx;
+            background: black;
+            // A static part: 40 rows of 3 items.
+            Rectangle {
+                x: 0phx;
+                y: 0phx;
+                width: 150phx;
+                height: 400phx;
+                for i in 40: Rectangle {
+                    x: 2phx;
+                    y: i * 10phx;
+                    width: 140phx;
+                    height: 8phx;
+                    Rectangle { x: 1phx; width: 10phx; height: 8phx; background: still-color; }
+                    Rectangle { x: 20phx; width: 100phx; height: 8phx; background: darkgray; }
+                }
+            }
+            // The rows that change, three levels down.
+            Rectangle {
+                x: list-x;
+                y: 10phx;
+                width: 100phx;
+                height: 300phx;
+                Rectangle {
+                    x: 5phx;
+                    y: 5phx;
+                    width: 90phx;
+                    height: 290phx;
+                    for row[i] in root.rows: Rectangle {
+                        x: 0phx;
+                        y: i * 20phx;
+                        width: 90phx;
+                        height: 20phx;
+                        Rectangle {
+                            x: 2phx;
+                            y: 2phx;
+                            width: row.wide ? 80phx : 10phx;
+                            height: 10phx;
+                            background: row.color;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let row = |color: slint::Color| Row { color, wide: false };
+    let red = slint::Color::from_rgb_u8(255, 0, 0);
+    let blue = slint::Color::from_rgb_u8(0, 0, 255);
+    let green = slint::Color::from_rgb_u8(0, 255, 0);
+
+    slint::platform::set_platform(Box::new(TestPlatform)).ok();
+    let ui = Ui::new().unwrap();
+    let rows = Rc::new(slint::VecModel::from(vec![row(red); 5]));
+    ui.set_rows(rows.clone().into());
+    let window = WINDOW.with(|x| x.clone());
+    window.set_size(slint::PhysicalSize::new(400, 420));
+    ui.show().unwrap();
+    assert!(window.draw_if_needed(|renderer| {
+        do_test_render_region(renderer, 0, 0, 400, 420);
+    }));
+    let all_items = i_slint_core::partial_renderer::last_visited_items();
+    assert!(all_items > 120, "{all_items}");
+    assert!(!window.draw_if_needed(|_| { unreachable!() }));
+
+    // The square of row `i` is at (200 + 5 + 2, 10 + 5 + i * 20 + 2) when list-x is 200.
+    let square = |renderer: &SoftwareRenderer, list_x: i32, i: i32, width: i32| {
+        let (x, y) = (list_x + 7, 17 + i * 20);
+        do_test_render_region(renderer, x, y, x + width, y + 10);
+    };
+    // Few items are visited for a change three levels down: not the static part.
+    let few_visited = || {
+        let visited = i_slint_core::partial_renderer::last_visited_items();
+        assert!(visited * 4 < all_items, "visited {visited} of {all_items}");
+    };
+
+    rows.set_row_data(2, row(blue));
+    assert!(window.draw_if_needed(|renderer| square(renderer, 200, 2, 10)));
+    few_visited();
+    assert!(!window.draw_if_needed(|_| { unreachable!() }));
+
+    // The same row again, then other rows, frame after frame.
+    for (i, color) in [(2, green), (2, red), (0, blue), (4, green), (0, red)] {
+        rows.set_row_data(i, row(color));
+        assert!(window.draw_if_needed(|renderer| square(renderer, 200, i as i32, 10)));
+        few_visited();
+        assert!(!window.draw_if_needed(|_| { unreachable!() }));
+    }
+
+    // A row's square gets wider: its geometry changed.
+    rows.set_row_data(3, Row { color: red, wide: true });
+    assert!(window.draw_if_needed(|renderer| square(renderer, 200, 3, 80)));
+    few_visited();
+    assert!(!window.draw_if_needed(|_| { unreachable!() }));
+
+    // A new row (a rectangle without background, which draws nothing, and its square), then a
+    // change in it (its items got trackers while being drawn).
+    rows.push(row(green));
+    assert!(window.draw_if_needed(|renderer| square(renderer, 200, 5, 10)));
+    assert!(!window.draw_if_needed(|_| { unreachable!() }));
+    rows.set_row_data(5, row(blue));
+    assert!(window.draw_if_needed(|renderer| square(renderer, 200, 5, 10)));
+    few_visited();
+    assert!(!window.draw_if_needed(|_| { unreachable!() }));
+
+    // A row goes away: its place is repainted.
+    rows.remove(5);
+    assert!(window.draw_if_needed(|renderer| square(renderer, 200, 5, 10)));
+    assert!(!window.draw_if_needed(|_| { unreachable!() }));
+
+    // The static part, unchanged for many frames.
+    ui.set_still_color(slint::Color::from_rgb_u8(10, 200, 10));
+    assert!(window.draw_if_needed(|renderer| {
+        do_test_render_region(renderer, 3, 0, 13, 398);
+    }));
+    assert!(!window.draw_if_needed(|_| { unreachable!() }));
+
+    // The list moves: the squares at the old and the new place (row 3 is 80 wide). Then a
+    // change at the new place.
+    ui.set_list_x(250.);
+    assert!(window.draw_if_needed(|renderer| {
+        do_test_render_region(renderer, 207, 17, 257 + 80, 17 + 4 * 20 + 10);
+    }));
+    assert!(!window.draw_if_needed(|_| { unreachable!() }));
+    rows.set_row_data(1, row(green));
+    assert!(window.draw_if_needed(|renderer| square(renderer, 250, 1, 10)));
+    few_visited();
+    assert!(!window.draw_if_needed(|_| { unreachable!() }));
+}

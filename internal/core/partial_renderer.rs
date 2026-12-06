@@ -9,7 +9,13 @@
 //!    If either the bounding box has changed, or the PropertyTracker that tracks the rendering properties is dirty, then the
 //!    region is marked dirty.
 //!    That pass also register dependencies on every geometry, and on the non-dirty property trackers.
-//! 2. The Renderer calls [`PartialRenderer::filter_item`] For most items.
+//!    Tetogram: the children of each item are visited within a tracker of their own (see
+//!    `PartialRenderingCachedData::children_tracker`), so the dependencies of a subtree mark
+//!    the trackers of all its ancestors dirty. A subtree whose tracker is clean, and which is
+//!    where it was, is skipped: a frame visits only the paths to what changed.
+//! 2. The Renderer calls [`PartialRenderer::filter_item`] For most items. Tetogram: before that,
+//!    [`ItemRenderer::skip_item_and_children`] skips the items whose subtree covers nothing of
+//!    the dirty region.
 //!    This assume that the cached geometry was requested in the previous step. So it will not register new dependencies.
 //! 3. Then the renderer calls the rendering function for each item that needs to be rendered.
 //!    This register dependencies only on the rendering tracker.
@@ -20,7 +26,10 @@ use crate::item_rendering::{
     ItemRenderer, ItemRendererFeatures, RenderBorderRectangle, RenderImage, RenderRectangle,
     RenderText,
 };
-use crate::item_tree::{ItemTreeRc, ItemTreeWeak, ItemVisitorResult};
+use crate::item_tree::{
+    ItemTreeRc, ItemTreeWeak, ItemVisitor, ItemVisitorVTable, ParentItemTraversalMode,
+    VisitChildrenResult,
+};
 #[cfg(feature = "path")]
 use crate::items::Path;
 use crate::items::{
@@ -36,6 +45,7 @@ use alloc::boxed::Box;
 use alloc::rc::Rc;
 use core::cell::{Cell, RefCell};
 use core::pin::Pin;
+use vtable::VRc;
 
 /// This structure must be present in items that are Rendered and contains information.
 /// Used by the backend.
@@ -54,14 +64,11 @@ impl CachedRenderingData {
     /// This function can be used to remove an entry from the rendering cache for a given item, if it
     /// exists, i.e. if any data was ever cached. This is typically called by the graphics backend's
     /// implementation of the release_item_graphics_cache function.
-    fn release(
-        &self,
-        cache: &mut PartialRendererCache,
-    ) -> Option<CachedItemBoundingBoxAndTransform> {
+    fn release(&self, cache: &mut PartialRendererCache) -> Option<PartialRenderingCachedData> {
         if self.cache_generation.get() == cache.generation() {
             let index = self.cache_index.get();
             self.cache_generation.set(0);
-            Some(cache.remove(index).data)
+            Some(cache.remove(index))
         } else {
             None
         }
@@ -199,28 +206,126 @@ struct PartialRenderingCachedData {
     pub data: CachedItemBoundingBoxAndTransform,
     /// The property tracker that should be used to evaluate whether the item needs to be re-rendered
     pub tracker: Option<core::pin::Pin<Box<PropertyTracker>>>,
+    /// The clipped region the item covers on screen, as of its last visit by
+    /// [`PartialRenderer::compute_dirty_regions`]. When the item's tree is destroyed, the union
+    /// of its items' regions is repainted (see [`PartialRenderingState::free_graphics_resources`]).
+    screen_rect: LogicalRect,
+    /// Tetogram: tracks what the visit of the item's children depends on: their geometries,
+    /// their rendering trackers, the models of the repeaters among them, and the children
+    /// trackers of their own children. Clean, nothing in the children changed since their last
+    /// visit, which [`PartialRenderer::compute_dirty_regions`] skips then. It can be set dirty
+    /// (see [`PartialRendererCache::new_trackers`]), which marks the ancestors dirty too.
+    children_tracker: Option<Pin<Box<PropertyTracker<true>>>>,
+    /// The transform to the screen and the clip that the children were last visited with,
+    /// `None` when they were not visited.
+    children_state: Option<(ItemTransform, LogicalRect)>,
+    /// What the children covered at their last visit.
+    children: SubtreeSummary,
 }
 impl PartialRenderingCachedData {
     fn new(data: CachedItemBoundingBoxAndTransform) -> Self {
-        Self { data, tracker: None }
+        Self {
+            data,
+            tracker: None,
+            screen_rect: LogicalRect::default(),
+            children_tracker: None,
+            children_state: None,
+            children: SubtreeSummary::default(),
+        }
     }
+
+    /// The region that the item and its children cover on screen.
+    fn subtree_screen_rect(&self) -> LogicalRect {
+        union_of_non_empty(self.screen_rect, self.children.screen_rect)
+    }
+}
+
+/// What a subtree of items covers, see [`PartialRenderer::compute_dirty_regions`].
+#[derive(Clone, Copy, Default, Debug)]
+struct SubtreeSummary {
+    /// The union of the clipped screen rects of the items.
+    screen_rect: LogicalRect,
+    /// Whether a `BackdropBlur` is among the items: blurs are collected every frame, so such a
+    /// subtree is always visited.
+    backdrop_blur: bool,
+}
+
+impl SubtreeSummary {
+    fn add(&mut self, other: &SubtreeSummary) {
+        self.screen_rect = union_of_non_empty(self.screen_rect, other.screen_rect);
+        self.backdrop_blur |= other.backdrop_blur;
+    }
+}
+
+/// The union of two rects, ignoring an empty one (where `LogicalRect::union` would stretch the
+/// result towards the empty rect's origin).
+fn union_of_non_empty(a: LogicalRect, b: LogicalRect) -> LogicalRect {
+    if a.is_empty() {
+        b
+    } else if b.is_empty() {
+        a
+    } else {
+        a.union(&b)
+    }
+}
+
+/// The state that [`PartialRenderer::compute_dirty_regions`] passes from an item to its children.
+#[derive(Clone, Copy)]
+struct ComputeDirtyRegionState {
+    transform_to_screen: ItemTransform,
+    old_transform_to_screen: ItemTransform,
+    clipped: LogicalRect,
+    must_refresh_children: bool,
+}
+
+impl ComputeDirtyRegionState {
+    /// Adjust transform_to_screen and old_transform_to_screen to map from item coordinates
+    /// to the screen when using it on a child, specified by its children transform.
+    fn adjust_transforms_for_child(
+        &mut self,
+        children_transform: &ItemTransform,
+        old_children_transform: &ItemTransform,
+    ) {
+        self.transform_to_screen = children_transform.then(&self.transform_to_screen);
+        self.old_transform_to_screen = old_children_transform.then(&self.old_transform_to_screen);
+    }
+}
+
+/// The ranks of an item's children among their z-ordered siblings, see
+/// [`PartialRenderer::compute_dirty_regions`].
+#[derive(Default)]
+struct SiblingCounters {
+    /// Counts every visited item; what gets stored in the cache entry.
+    all: u16,
+    /// Counts only the items that already have a cache entry; what the stored rank is
+    /// compared against.
+    known: u16,
+}
+
+/// What [`PartialRenderer::compute_dirty_regions`] does with the children of an item.
+enum Children {
+    /// Visit them with this state.
+    Visit(ComputeDirtyRegionState),
+    /// Nothing in them changed: skip them, they cover what they covered.
+    Reuse(SubtreeSummary),
+    /// Skip them, they are clipped away.
+    Skip,
 }
 
 /// The cache that needs to be held by the Window for the partial rendering
 struct PartialRendererCache {
     slab: slab::Slab<PartialRenderingCachedData>,
     generation: usize,
-    /// Per ItemTree (keyed by its instance pointer), the union of the clipped screen-space
-    /// regions of the tree's own items, as of the tree's last visit by
-    /// [`PartialRenderer::compute_dirty_regions`]. Nested trees have their own entry.
-    /// When a tree is destroyed, this is the region that needs to be repainted
-    /// (see [`PartialRenderingState::free_graphics_resources`]).
-    tree_screen_rects: alloc::collections::BTreeMap<usize, LogicalRect>,
+    /// Tetogram: the items that got a rendering tracker while being drawn. The tracker isn't
+    /// registered to the children tracker of the item's parent yet (that happens when the parent
+    /// visits its children), so the next [`PartialRenderer::compute_dirty_regions`] first sets
+    /// the parent's children tracker dirty to visit them.
+    new_trackers: alloc::vec::Vec<crate::item_tree::ItemWeak>,
 }
 
 impl Default for PartialRendererCache {
     fn default() -> Self {
-        Self { slab: Default::default(), generation: 1, tree_screen_rects: Default::default() }
+        Self { slab: Default::default(), generation: 1, new_trackers: Default::default() }
     }
 }
 
@@ -251,7 +356,7 @@ impl PartialRendererCache {
     pub fn clear(&mut self) {
         self.slab.clear();
         self.generation += 1;
-        self.tree_screen_rects.clear();
+        self.new_trackers.clear();
     }
 }
 
@@ -435,6 +540,8 @@ pub struct PartialRenderer<'a, T> {
     /// What each `BackdropBlur` item reads, including the parts outside of its clip,
     /// see [`Self::expand_to_backdrop_blurs`].
     backdrop_blurs: alloc::vec::Vec<LogicalRect>,
+    /// Tetogram: how many items [`Self::compute_dirty_regions`] visited in this frame.
+    visited_items: usize,
 }
 
 impl<'a, T: ItemRenderer + ItemRendererFeatures> PartialRenderer<'a, T> {
@@ -451,6 +558,7 @@ impl<'a, T: ItemRenderer + ItemRendererFeatures> PartialRenderer<'a, T> {
             actual_renderer,
             window_adapter,
             backdrop_blurs: Default::default(),
+            visited_items: 0,
         }
     }
 
@@ -461,263 +569,330 @@ impl<'a, T: ItemRenderer + ItemRendererFeatures> PartialRenderer<'a, T> {
         origin: LogicalPoint,
         size: LogicalSize,
     ) {
-        #[derive(Clone, Copy)]
-        struct ComputeDirtyRegionState {
-            transform_to_screen: ItemTransform,
-            old_transform_to_screen: ItemTransform,
-            clipped: LogicalRect,
-            must_refresh_children: bool,
-            /// Depth of the item in the tree, used to index `sibling_counters`.
-            depth: usize,
-        }
+        self.register_new_trackers();
+        let initial_transform = euclid::Transform2D::translation(origin.x as f32, origin.y as f32);
+        let state = ComputeDirtyRegionState {
+            transform_to_screen: initial_transform,
+            old_transform_to_screen: initial_transform,
+            clipped: LogicalRect::from_size(size),
+            must_refresh_children: false,
+        };
+        self.visit_children(component, -1, &state);
+    }
 
-        // Two counters per tree depth to give each item its rank among its z-ordered siblings.
-        // `.0` counts every visited item and is what gets stored in the cache entry; `.1`
-        // counts only the items that already have a cache entry and is what the stored rank
-        // is compared against. New items are skipped in the comparison rank so that an
-        // appearing sibling does not shift the ranks of the existing items (their overlap
-        // with the new sibling is covered by the new item's own dirty rect), while two
-        // existing items can never trade places without at least one comparison rank
-        // changing.
-        let sibling_counters = RefCell::new(alloc::vec::Vec::<(u16, u16)>::new());
-
-        impl ComputeDirtyRegionState {
-            /// Adjust transform_to_screen and old_transform_to_screen to map from item coordinates
-            /// to the screen when using it on a child, specified by its children transform.
-            fn adjust_transforms_for_child(
-                &mut self,
-                children_transform: &ItemTransform,
-                old_children_transform: &ItemTransform,
-            ) {
-                self.transform_to_screen = children_transform.then(&self.transform_to_screen);
-                self.old_transform_to_screen =
-                    old_children_transform.then(&self.old_transform_to_screen);
+    /// Registers the rendering trackers that items got while being drawn to the children
+    /// trackers of their parents, as visiting the parents' children would. When one is dirty
+    /// already, the parent's children tracker is set dirty instead, to visit the item.
+    fn register_new_trackers(&mut self) {
+        let new_trackers = core::mem::take(&mut self.cache.borrow_mut().new_trackers);
+        for item in new_trackers {
+            let Some(item) = item.upgrade() else { continue };
+            let Some(parent) = item.parent_item(ParentItemTraversalMode::StopAtPopups) else {
+                continue;
+            };
+            let (item_ref, parent_ref) = (item.borrow(), parent.borrow());
+            let mut cache = self.cache.borrow_mut();
+            let Some(children_tracker) = parent_ref
+                .cached_rendering_data_offset()
+                .get_entry(&mut cache)
+                .and_then(|entry| entry.children_tracker.take())
+            else {
+                continue;
+            };
+            if let Some(tracker) = item_ref
+                .cached_rendering_data_offset()
+                .get_entry(&mut cache)
+                .and_then(|entry| entry.tracker.as_ref())
+            {
+                if tracker.is_dirty() {
+                    children_tracker.set_dirty();
+                } else {
+                    tracker.as_ref().register_as_dependency_of(children_tracker.as_ref());
+                }
+            }
+            if let Some(parent_entry) =
+                parent_ref.cached_rendering_data_offset().get_entry(&mut cache)
+            {
+                parent_entry.children_tracker = Some(children_tracker);
             }
         }
+    }
 
-        crate::item_tree::visit_items(
-            component,
+    /// Visits the children of the item at `index` of `component` (-1: the tree's root) for
+    /// [`Self::compute_dirty_regions`], and returns what they cover.
+    fn visit_children(
+        &mut self,
+        component: &ItemTreeRc,
+        index: isize,
+        state: &ComputeDirtyRegionState,
+    ) -> SubtreeSummary {
+        let mut summary = SubtreeSummary::default();
+        // The ranks of the children among their z-ordered siblings, see `visit_item`.
+        let mut sibling_counters = SiblingCounters::default();
+        let mut visitor =
+            |component: &ItemTreeRc, index: u32, item: Pin<ItemRef>| -> VisitChildrenResult {
+                summary.add(&self.visit_item(component, index, item, state, &mut sibling_counters));
+                VisitChildrenResult::CONTINUE
+            };
+        vtable::new_vref!(let mut visitor : VRefMut<ItemVisitorVTable> for ItemVisitor = &mut visitor);
+        VRc::borrow_pin(component).as_ref().visit_children_item(
+            index,
             crate::item_tree::TraversalOrder::BackToFront,
-            |component, item, index, state| {
-                let mut new_state = *state;
-                let item_rc = ItemRc::new(component.clone(), index);
-
-                let my_sibling_index = {
-                    let depth = state.depth;
-                    let mut counters = sibling_counters.borrow_mut();
-                    if counters.len() <= depth + 1 {
-                        counters.resize(depth + 2, (0, 0));
-                    }
-                    counters[depth + 1] = (0, 0); // this item's children restart at zero
-                    let idx = counters[depth].0;
-                    counters[depth].0 = idx.saturating_add(1);
-                    idx
-                };
-                new_state.depth = state.depth + 1;
-
-                let new_geom = CachedItemBoundingBoxAndTransform::new::<T>(
-                    &item_rc,
-                    &self.window_adapter,
-                    my_sibling_index,
-                );
-
-                // The region the item covers on screen. It is merged into the owning
-                // tree's entry in `tree_screen_rects` so that destroying the tree can
-                // repaint that region (see `PartialRenderingState::free_graphics_resources`),
-                // and it doubles as the item's current-position dirty rect in the branches
-                // below.
-                let new_screen_rect = clipped_screen_rect(
-                    new_geom.bounding_rect(),
-                    &state.transform_to_screen,
-                    &state.clipped,
-                )
-                .unwrap_or_default();
-
-                let rendering_data = item.cached_rendering_data_offset();
-                let mut cache = self.cache.borrow_mut();
-
-                let tree_key = vtable::VRef::as_ptr(crate::item_tree::ItemTreeRc::borrow(component))
-                    .as_ptr() as usize;
-                if index == 0
-                    && let Some(acc) = cache.tree_screen_rects.get_mut(&tree_key)
-                {
-                    // Entering the tree: rebuild its screen region from this pass's visits.
-                    *acc = LogicalRect::default();
-                }
-                if !new_screen_rect.is_empty() {
-                    let acc = cache.tree_screen_rects.entry(tree_key).or_default();
-                    *acc = acc.union(&new_screen_rect);
-                }
-                if T::SUPPORTS_BACKDROP_BLUR
-                    && !new_screen_rect.is_empty()
-                    && ItemRef::downcast_pin::<BackdropBlur>(item).is_some()
-                    && let Some(sampled) =
-                        screen_rect(new_geom.bounding_rect(), &state.transform_to_screen)
-                {
-                    self.backdrop_blurs.push(sampled);
-                }
-
-                match rendering_data.get_entry(&mut cache) {
-                    Some(PartialRenderingCachedData { data: cached_geom, tracker }) => {
-                        let rendering_dirty = tracker.as_ref().is_some_and(|tr| tr.is_dirty());
-
-                        // Repaint when the rank among the previously known siblings changed,
-                        // in either direction: two items cannot trade places in the stacking
-                        // order with both comparison ranks unchanged, and since an overlap is
-                        // within both items' rects, repainting the changed one(s) covers it.
-                        // Only a decrease is not enough: in a permutation of three or more
-                        // items a pair can flip while one member keeps its rank and the other
-                        // only rises. A saturated rank (>65535 siblings) always repaints.
-                        let comparison_sibling_index = {
-                            let mut counters = sibling_counters.borrow_mut();
-                            let idx = counters[state.depth].1;
-                            counters[state.depth].1 = idx.saturating_add(1);
-                            idx
-                        };
-                        let old_sibling_index =
-                            core::mem::replace(cached_geom.sibling_index(), my_sibling_index);
-                        let sibling_index_changed = my_sibling_index == u16::MAX
-                            || comparison_sibling_index != old_sibling_index;
-                        new_state.must_refresh_children |= sibling_index_changed;
-
-                        let geometry_changed = !cached_geom.same_geometry(&new_geom);
-                        if ItemRef::downcast_pin::<Clip>(item).is_some()
-                            || ItemRef::downcast_pin::<Opacity>(item).is_some()
-                            || ItemRef::downcast_pin::<Layer>(item).is_some()
-                        {
-                            // When the opacity or the clip change, this will impact all the children, including
-                            // the ones outside the element, regardless if they are themselves dirty or not.
-                            // A layer that a renderer caches draws its children itself, past the partial
-                            // renderer, so its children never get trackers of their own: a change in any of
-                            // them only shows as the layer's tracker being dirty.
-                            new_state.must_refresh_children |= rendering_dirty || geometry_changed;
-
-                            if rendering_dirty {
-                                // Destroy the tracker as we we might not re-render this clipped item but it would stay dirty
-                                *tracker = None;
-                            }
-                        }
-
-                        if geometry_changed {
-                            let old_transform = cached_geom.transform();
-                            self.mark_dirty_rect(
-                                cached_geom.bounding_rect(),
-                                state.old_transform_to_screen,
-                                &state.clipped,
-                            );
-                            self.dirty_region.add_rect(new_screen_rect);
-
-                            new_state
-                                .adjust_transforms_for_child(&new_geom.transform(), &old_transform);
-
-                            *cached_geom = new_geom;
-
-                            return ItemVisitorResult::Continue(new_state);
-                        }
-
-                        new_state.adjust_transforms_for_child(
-                            &cached_geom.transform(),
-                            &cached_geom.transform(),
-                        );
-
-                        let moved = state.must_refresh_children
-                            || sibling_index_changed
-                            || new_state.transform_to_screen != new_state.old_transform_to_screen;
-
-                        if rendering_dirty {
-                            self.dirty_region.add_rect(new_screen_rect);
-                            if moved {
-                                self.mark_dirty_rect(
-                                    cached_geom.bounding_rect(),
-                                    state.old_transform_to_screen,
-                                    &state.clipped,
-                                );
-                            }
-
-                            ItemVisitorResult::Continue(new_state)
-                        } else {
-                            if moved {
-                                self.mark_dirty_rect(
-                                    cached_geom.bounding_rect(),
-                                    state.old_transform_to_screen,
-                                    &state.clipped,
-                                );
-                                self.dirty_region.add_rect(new_screen_rect);
-                            } else if let Some(tr) = &tracker {
-                                tr.as_ref().register_as_dependency_to_current_binding();
-                            }
-
-                            if let CachedItemBoundingBoxAndTransform::ClipItem {
-                                geometry, ..
-                            } = &cached_geom
-                            {
-                                new_state.clipped = new_state
-                                    .clipped
-                                    .intersection(
-                                        &state
-                                            .transform_to_screen
-                                            .outer_transformed_rect(&geometry.cast())
-                                            .cast()
-                                            .union(
-                                                &state
-                                                    .old_transform_to_screen
-                                                    .outer_transformed_rect(&geometry.cast())
-                                                    .cast(),
-                                            ),
-                                    )
-                                    .unwrap_or_default();
-                                if new_state.clipped.is_empty() {
-                                    return ItemVisitorResult::SkipChildren;
-                                }
-                            }
-                            ItemVisitorResult::Continue(new_state)
-                        }
-                    }
-                    None => {
-                        let cache_entry = PartialRenderingCachedData::new(new_geom.clone());
-                        rendering_data.cache_index.set(cache.insert(cache_entry));
-                        rendering_data.cache_generation.set(cache.generation());
-
-                        new_state.adjust_transforms_for_child(
-                            &new_geom.transform(),
-                            &new_geom.transform(),
-                        );
-
-                        if let CachedItemBoundingBoxAndTransform::ClipItem { geometry, .. } =
-                            new_geom
-                        {
-                            new_state.clipped = new_state
-                                .clipped
-                                .intersection(
-                                    &state
-                                        .transform_to_screen
-                                        .outer_transformed_rect(&geometry.cast())
-                                        .cast(),
-                                )
-                                .unwrap_or_default();
-                        }
-
-                        self.dirty_region.add_rect(new_screen_rect);
-                        if new_state.clipped.is_empty() {
-                            ItemVisitorResult::SkipChildren
-                        } else {
-                            ItemVisitorResult::Continue(new_state)
-                        }
-                    }
-                }
-            },
-            {
-                let initial_transform =
-                    euclid::Transform2D::translation(origin.x as f32, origin.y as f32);
-                ComputeDirtyRegionState {
-                    transform_to_screen: initial_transform,
-                    old_transform_to_screen: initial_transform,
-                    clipped: LogicalRect::from_size(size),
-                    must_refresh_children: false,
-                    depth: 0,
-                }
-            },
+            visitor,
         );
+        summary
+    }
+
+    /// Compares the item with what was drawn of it, adds what changed to the dirty region, and
+    /// visits its children unless nothing in them can have changed. Returns what the item and
+    /// its children cover.
+    fn visit_item(
+        &mut self,
+        component: &ItemTreeRc,
+        index: u32,
+        item: Pin<ItemRef>,
+        state: &ComputeDirtyRegionState,
+        sibling_counters: &mut SiblingCounters,
+    ) -> SubtreeSummary {
+        let mut new_state = *state;
+        let item_rc = ItemRc::new(component.clone(), index);
+        self.visited_items += 1;
+
+        let my_sibling_index = sibling_counters.all;
+        sibling_counters.all = my_sibling_index.saturating_add(1);
+
+        let new_geom = CachedItemBoundingBoxAndTransform::new::<T>(
+            &item_rc,
+            &self.window_adapter,
+            my_sibling_index,
+        );
+
+        // The region the item covers on screen. It is kept in the cache entry so that
+        // destroying the item's tree repaints it (see
+        // `PartialRenderingState::free_graphics_resources`), and it doubles as the item's
+        // current-position dirty rect in the branches below.
+        let new_screen_rect = clipped_screen_rect(
+            new_geom.bounding_rect(),
+            &state.transform_to_screen,
+            &state.clipped,
+        )
+        .unwrap_or_default();
+        let is_backdrop_blur =
+            T::SUPPORTS_BACKDROP_BLUR && ItemRef::downcast_pin::<BackdropBlur>(item).is_some();
+        if is_backdrop_blur
+            && !new_screen_rect.is_empty()
+            && let Some(sampled) = screen_rect(new_geom.bounding_rect(), &state.transform_to_screen)
+        {
+            self.backdrop_blurs.push(sampled);
+        }
+
+        let rendering_data = item.cached_rendering_data_offset();
+        let mut cache = self.cache.borrow_mut();
+
+        let children = match rendering_data.get_entry(&mut cache) {
+            Some(entry) => {
+                let PartialRenderingCachedData { data: cached_geom, tracker, .. } = &mut *entry;
+                let rendering_dirty = tracker.as_ref().is_some_and(|tr| tr.is_dirty());
+
+                // Repaint when the rank among the previously known siblings changed,
+                // in either direction: two items cannot trade places in the stacking
+                // order with both comparison ranks unchanged, and since an overlap is
+                // within both items' rects, repainting the changed one(s) covers it.
+                // Only a decrease is not enough: in a permutation of three or more
+                // items a pair can flip while one member keeps its rank and the other
+                // only rises. A saturated rank (>65535 siblings) always repaints.
+                // The comparison rank counts only the items that already had a cache entry,
+                // so that an appearing sibling does not shift the ranks of the existing items
+                // (their overlap with the new sibling is covered by the new item's own dirty
+                // rect), while two existing items can never trade places without at least one
+                // comparison rank changing.
+                let comparison_sibling_index = sibling_counters.known;
+                sibling_counters.known = comparison_sibling_index.saturating_add(1);
+                let old_sibling_index =
+                    core::mem::replace(cached_geom.sibling_index(), my_sibling_index);
+                let sibling_index_changed =
+                    my_sibling_index == u16::MAX || comparison_sibling_index != old_sibling_index;
+                new_state.must_refresh_children |= sibling_index_changed;
+
+                let geometry_changed = !cached_geom.same_geometry(&new_geom);
+                if ItemRef::downcast_pin::<Clip>(item).is_some()
+                    || ItemRef::downcast_pin::<Opacity>(item).is_some()
+                    || ItemRef::downcast_pin::<Layer>(item).is_some()
+                {
+                    // When the opacity or the clip change, this will impact all the children, including
+                    // the ones outside the element, regardless if they are themselves dirty or not.
+                    // A layer that a renderer caches draws its children itself, past the partial
+                    // renderer, so its children never get trackers of their own: a change in any of
+                    // them only shows as the layer's tracker being dirty.
+                    new_state.must_refresh_children |= rendering_dirty || geometry_changed;
+
+                    if rendering_dirty {
+                        // Destroy the tracker as we we might not re-render this clipped item but it would stay dirty
+                        *tracker = None;
+                    }
+                }
+                // The parent's children tracker (the current binding) learns about a change in
+                // the item's rendering, dirty or not: when the item is drawn, the tracker is
+                // evaluated anew but stays registered, and an item that isn't drawn has nothing
+                // to show until something else changes.
+                if let Some(tr) = &tracker {
+                    tr.as_ref().register_as_dependency_to_current_binding();
+                }
+
+                if geometry_changed {
+                    let old_transform = cached_geom.transform();
+                    let old_rect = *cached_geom.bounding_rect();
+                    new_state.adjust_transforms_for_child(&new_geom.transform(), &old_transform);
+                    *cached_geom = new_geom;
+                    entry.screen_rect = new_screen_rect;
+                    drop(cache);
+                    self.mark_dirty_rect(&old_rect, state.old_transform_to_screen, &state.clipped);
+                    self.dirty_region.add_rect(new_screen_rect);
+                    Children::Visit(new_state)
+                } else {
+                    new_state.adjust_transforms_for_child(
+                        &cached_geom.transform(),
+                        &cached_geom.transform(),
+                    );
+
+                    let moved = state.must_refresh_children
+                        || sibling_index_changed
+                        || new_state.transform_to_screen != new_state.old_transform_to_screen;
+
+                    let old_rect = *cached_geom.bounding_rect();
+                    // A dirty item is drawn anew with its children in the clip of its parent.
+                    if !rendering_dirty
+                        && let CachedItemBoundingBoxAndTransform::ClipItem { geometry, .. } =
+                            &cached_geom
+                    {
+                        new_state.clipped = new_state
+                            .clipped
+                            .intersection(
+                                &state
+                                    .transform_to_screen
+                                    .outer_transformed_rect(&geometry.cast())
+                                    .cast()
+                                    .union(
+                                        &state
+                                            .old_transform_to_screen
+                                            .outer_transformed_rect(&geometry.cast())
+                                            .cast(),
+                                    ),
+                            )
+                            .unwrap_or_default();
+                    }
+                    entry.screen_rect = new_screen_rect;
+
+                    // Nothing in the children can have changed when their tracker is clean,
+                    // they are where they were (the same transform and clip), and nothing
+                    // asks to repaint them all.
+                    let children = if !rendering_dirty && new_state.clipped.is_empty() {
+                        Children::Skip
+                    } else if !new_state.must_refresh_children
+                        && !(T::SUPPORTS_BACKDROP_BLUR && entry.children.backdrop_blur)
+                        && entry.children_tracker.as_ref().is_some_and(|tr| !tr.is_dirty())
+                        && entry.children_state.as_ref().is_some_and(|(transform, clipped)| {
+                            *transform == new_state.transform_to_screen
+                                && *clipped == new_state.clipped
+                        })
+                    {
+                        if let Some(tr) = &entry.children_tracker {
+                            tr.as_ref().register_as_dependency_to_current_binding();
+                        }
+                        Children::Reuse(entry.children)
+                    } else {
+                        Children::Visit(new_state)
+                    };
+                    drop(cache);
+
+                    if rendering_dirty || moved {
+                        self.dirty_region.add_rect(new_screen_rect);
+                    }
+                    if moved {
+                        self.mark_dirty_rect(
+                            &old_rect,
+                            state.old_transform_to_screen,
+                            &state.clipped,
+                        );
+                    }
+                    children
+                }
+            }
+            None => {
+                let mut cache_entry = PartialRenderingCachedData::new(new_geom.clone());
+                cache_entry.screen_rect = new_screen_rect;
+                rendering_data.cache_index.set(cache.insert(cache_entry));
+                rendering_data.cache_generation.set(cache.generation());
+                drop(cache);
+
+                new_state.adjust_transforms_for_child(&new_geom.transform(), &new_geom.transform());
+
+                if let CachedItemBoundingBoxAndTransform::ClipItem { geometry, .. } = new_geom {
+                    new_state.clipped = new_state
+                        .clipped
+                        .intersection(
+                            &state
+                                .transform_to_screen
+                                .outer_transformed_rect(&geometry.cast())
+                                .cast(),
+                        )
+                        .unwrap_or_default();
+                }
+
+                self.dirty_region.add_rect(new_screen_rect);
+                if new_state.clipped.is_empty() {
+                    Children::Skip
+                } else {
+                    Children::Visit(new_state)
+                }
+            }
+        };
+
+        let children = match children {
+            Children::Reuse(children) => children,
+            Children::Skip => {
+                // Clipped away: the children aren't visited, and so aren't known.
+                let mut cache = self.cache.borrow_mut();
+                if let Some(entry) = rendering_data.get_entry(&mut cache) {
+                    entry.children_state = None;
+                    entry.children = SubtreeSummary::default();
+                }
+                SubtreeSummary::default()
+            }
+            Children::Visit(new_state) => {
+                // The children are visited in their own tracker, which their geometries,
+                // rendering trackers and models register to, and which registers to the
+                // parent's: when anything in them changes, it is dirty, and so are the
+                // trackers of all the ancestors.
+                let children_tracker = {
+                    let mut cache = self.cache.borrow_mut();
+                    rendering_data.get_entry(&mut cache).map(|entry| {
+                        entry
+                            .children_tracker
+                            .take()
+                            .unwrap_or_else(|| Box::pin(PropertyTracker::default()))
+                    })
+                };
+                let children = match &children_tracker {
+                    Some(tracker) => tracker
+                        .as_ref()
+                        .evaluate(|| self.visit_children(component, index as isize, &new_state)),
+                    None => self.visit_children(component, index as isize, &new_state),
+                };
+                let mut cache = self.cache.borrow_mut();
+                if let Some(entry) = rendering_data.get_entry(&mut cache) {
+                    entry.children_tracker = children_tracker;
+                    entry.children_state = Some((new_state.transform_to_screen, new_state.clipped));
+                    entry.children = children;
+                }
+                children
+            }
+        };
+
+        SubtreeSummary {
+            screen_rect: union_of_non_empty(new_screen_rect, children.screen_rect),
+            backdrop_blur: is_backdrop_blur || children.backdrop_blur,
+        }
     }
 
     /// Adds everything that each backdrop blur reading from `region` reads,
@@ -750,17 +925,27 @@ impl<'a, T: ItemRenderer + ItemRendererFeatures> PartialRenderer<'a, T> {
     ) {
         let mut cache = cache.borrow_mut();
         if let Some(entry) = rendering_data.get_entry(&mut cache) {
+            let new_tracker = entry.tracker.is_none();
             entry
                 .tracker
                 .get_or_insert_with(|| Box::pin(PropertyTracker::default()))
                 .as_ref()
                 .evaluate(render_fn);
+            if new_tracker {
+                cache.new_trackers.push(item_rc.downgrade());
+            }
         } else {
             // This item was created between the computation of the dirty region and the actual rendering.
             // Register a dependency to the geometry since this wasn't done before
             item_rc.geometry();
             render_fn();
         }
+    }
+
+    /// Tetogram: how many items the computation of the dirty region visited in this frame: those
+    /// in which something changed and their ancestors, and the children of those that moved.
+    pub fn visited_items(&self) -> usize {
+        self.visited_items
     }
 
     /// Move the actual renderer
@@ -803,6 +988,17 @@ macro_rules! forward_rendering_call2 {
 }
 
 impl<T: ItemRenderer + ItemRendererFeatures> ItemRenderer for PartialRenderer<'_, T> {
+    fn skip_item_and_children(&mut self, item_rc: &ItemRc) -> bool {
+        // Tetogram: the region that the item and its children covered at the last visit
+        // of `compute_dirty_regions` (this frame's, or an earlier one when nothing in them
+        // changed since) holds all they draw.
+        let item = item_rc.borrow();
+        let mut cache = self.cache.borrow_mut();
+        item.cached_rendering_data_offset()
+            .get_entry(&mut cache)
+            .is_some_and(|entry| !self.dirty_region.draw_intersects(entry.subtree_screen_rect()))
+    }
+
     fn filter_item(
         &mut self,
         item_rc: &ItemRc,
@@ -923,6 +1119,19 @@ impl<T: ItemRenderer + ItemRendererFeatures> ItemRenderer for PartialRenderer<'_
     }
 }
 
+#[cfg(feature = "std")]
+std::thread_local! {
+    static LAST_VISITED_ITEMS: Cell<usize> = const { Cell::new(0) };
+}
+
+/// Tetogram: how many items the last [`PartialRenderingState::apply_dirty_region`] of this thread
+/// visited, see [`PartialRenderer::visited_items`]. For tests.
+#[cfg(feature = "std")]
+#[doc(hidden)]
+pub fn last_visited_items() -> usize {
+    LAST_VISITED_ITEMS.with(|count| count.get())
+}
+
 /// This struct holds the state of the partial renderer between different frames, in particular the cache of the bounding rect
 /// of each item. This permits a more fine-grained computation of the region that needs to be repainted.
 #[derive(Default)]
@@ -961,6 +1170,9 @@ impl PartialRenderingState {
             }
         }
 
+        #[cfg(feature = "std")]
+        LAST_VISITED_ITEMS.with(|count| count.set(partial_renderer.visited_items));
+
         let screen_region = LogicalRect::from_size(logical_window_size);
 
         // Collect the regions accumulated in `force_dirty` (destroyed item trees,
@@ -998,19 +1210,23 @@ impl PartialRenderingState {
     /// covered is repainted in the next frame.
     pub fn free_graphics_resources(
         &self,
-        component: crate::item_tree::ItemTreeRef,
+        _component: crate::item_tree::ItemTreeRef,
         items: &mut dyn Iterator<Item = Pin<ItemRef<'_>>>,
     ) {
-        let mut cache = self.partial_cache.borrow_mut();
-
-        let tree_key = vtable::VRef::as_ptr(component).as_ptr() as usize;
-        if let Some(rect) = cache.tree_screen_rects.remove(&tree_key) {
-            self.force_dirty.borrow_mut().add_rect(rect);
+        // The trackers are dropped after the cache is released: dropping one may run code.
+        let mut released = alloc::vec::Vec::new();
+        let mut region = LogicalRect::default();
+        {
+            let mut cache = self.partial_cache.borrow_mut();
+            for item in items {
+                if let Some(entry) = item.cached_rendering_data_offset().release(&mut cache) {
+                    region = union_of_non_empty(region, entry.screen_rect);
+                    released.push(entry);
+                }
+            }
         }
-
-        for item in items {
-            item.cached_rendering_data_offset().release(&mut cache);
-        }
+        self.force_dirty.borrow_mut().add_rect(region);
+        drop(released);
     }
 
     /// Clears the partial rendering cache. Use this for example when the entire underlying window surface changes.

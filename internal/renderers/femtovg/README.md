@@ -25,4 +25,5 @@ with `set_rendering_notifier` rather than `set_non_drawing_rendering_notifier`) 
 - `SLINT_FEMTOVG_PARTIAL=0` turns it off.
 - `SLINT_DEBUG_PARTIAL=1` outlines each repainted rectangle, in a colour that changes with
   every frame (outlines of earlier frames stay until their area is repainted);
-  `SLINT_DEBUG_PARTIAL=log` logs the buffer age and the share of the window repainted.
+  `SLINT_DEBUG_PARTIAL=log` logs the buffer age, the share of the window repainted and how many
+  items the computation of the dirty region visited (only those on the paths to what changed).
