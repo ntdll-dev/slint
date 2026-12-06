@@ -221,6 +221,9 @@ struct PartialRenderingCachedData {
     children_state: Option<(ItemTransform, LogicalRect)>,
     /// What the children covered at their last visit.
     children: SubtreeSummary,
+    /// Tetogram: for a `TextInput`, the tracker of its caret and selection and where they were
+    /// drawn, in the item's coordinates (see `TextInput::caret_and_selection_rect`).
+    caret: Option<(Pin<Box<PropertyTracker>>, LogicalRect)>,
 }
 impl PartialRenderingCachedData {
     fn new(data: CachedItemBoundingBoxAndTransform) -> Self {
@@ -231,7 +234,13 @@ impl PartialRenderingCachedData {
             children_tracker: None,
             children_state: None,
             children: SubtreeSummary::default(),
+            caret: None,
         }
+    }
+
+    /// The trackers of what the item draws.
+    fn rendering_trackers(&self) -> impl Iterator<Item = Pin<&PropertyTracker>> {
+        self.tracker.iter().chain(self.caret.iter().map(|(tracker, _)| tracker)).map(|t| t.as_ref())
     }
 
     /// The region that the item and its children cover on screen.
@@ -599,15 +608,13 @@ impl<'a, T: ItemRenderer + ItemRendererFeatures> PartialRenderer<'a, T> {
             else {
                 continue;
             };
-            if let Some(tracker) = item_ref
-                .cached_rendering_data_offset()
-                .get_entry(&mut cache)
-                .and_then(|entry| entry.tracker.as_ref())
-            {
-                if tracker.is_dirty() {
-                    children_tracker.set_dirty();
-                } else {
-                    tracker.as_ref().register_as_dependency_of(children_tracker.as_ref());
+            if let Some(entry) = item_ref.cached_rendering_data_offset().get_entry(&mut cache) {
+                for tracker in entry.rendering_trackers() {
+                    if tracker.is_dirty() {
+                        children_tracker.set_dirty();
+                    } else {
+                        tracker.register_as_dependency_of(children_tracker.as_ref());
+                    }
                 }
             }
             if let Some(parent_entry) =
@@ -691,7 +698,8 @@ impl<'a, T: ItemRenderer + ItemRendererFeatures> PartialRenderer<'a, T> {
 
         let children = match rendering_data.get_entry(&mut cache) {
             Some(entry) => {
-                let PartialRenderingCachedData { data: cached_geom, tracker, .. } = &mut *entry;
+                let PartialRenderingCachedData { data: cached_geom, tracker, caret, .. } =
+                    &mut *entry;
                 let rendering_dirty = tracker.as_ref().is_some_and(|tr| tr.is_dirty());
 
                 // Repaint when the rank among the previously known siblings changed,
@@ -738,6 +746,15 @@ impl<'a, T: ItemRenderer + ItemRendererFeatures> PartialRenderer<'a, T> {
                 if let Some(tr) = &tracker {
                     tr.as_ref().register_as_dependency_to_current_binding();
                 }
+                // A `TextInput` whose caret or selection only changed repaints where they were
+                // and where they are.
+                let caret_changed = match &caret {
+                    Some((caret_tracker, old_caret)) => {
+                        caret_tracker.as_ref().register_as_dependency_to_current_binding();
+                        caret_tracker.is_dirty().then_some(*old_caret)
+                    }
+                    None => None,
+                };
 
                 if geometry_changed {
                     let old_transform = cached_geom.transform();
@@ -807,6 +824,15 @@ impl<'a, T: ItemRenderer + ItemRendererFeatures> PartialRenderer<'a, T> {
 
                     if rendering_dirty || moved {
                         self.dirty_region.add_rect(new_screen_rect);
+                    } else if let Some(old_caret) = caret_changed
+                        && let Some(text_input) = ItemRef::downcast_pin::<TextInput>(item)
+                    {
+                        let new_caret = crate::properties::evaluate_no_tracking(|| {
+                            text_input.caret_and_selection_rect(&self.window_adapter, &item_rc)
+                        });
+                        let item_transform = new_state.transform_to_screen;
+                        self.mark_dirty_rect(&old_caret, item_transform, &state.clipped);
+                        self.mark_dirty_rect(&new_caret, item_transform, &state.clipped);
                     }
                     if moved {
                         self.mark_dirty_rect(
@@ -1041,7 +1067,40 @@ impl<T: ItemRenderer + ItemRendererFeatures> ItemRenderer for PartialRenderer<'_
     forward_rendering_call2!(fn draw_window_background(dyn RenderRectangle));
     forward_rendering_call2!(fn draw_image(dyn RenderImage));
     forward_rendering_call2!(fn draw_text(dyn RenderText));
-    forward_rendering_call!(fn draw_text_input(TextInput));
+    fn draw_text_input(&mut self, obj: Pin<&TextInput>, item_rc: &ItemRc, size: LogicalSize) {
+        // Tetogram: the caret and the selection are tracked apart from the rest of the item, see
+        // `TextInput::caret_and_selection_rect`.
+        let caret_tracker = {
+            let mut cache = self.cache.borrow_mut();
+            obj.cached_rendering_data.get_entry(&mut cache).map(|entry| {
+                entry
+                    .caret
+                    .take()
+                    .map_or_else(|| (Box::pin(PropertyTracker::default()), true), |c| (c.0, false))
+            })
+        };
+        let Some((caret_tracker, new_tracker)) = caret_tracker else {
+            Self::do_rendering(self.cache, &obj.cached_rendering_data, item_rc, || {
+                self.actual_renderer.draw_text_input(obj, item_rc, size)
+            });
+            return;
+        };
+        let caret_rect = caret_tracker
+            .as_ref()
+            .evaluate(|| obj.caret_and_selection_rect(&self.window_adapter, item_rc));
+        Self::do_rendering(self.cache, &obj.cached_rendering_data, item_rc, || {
+            crate::items::with_caret_tracked_apart(|| {
+                self.actual_renderer.draw_text_input(obj, item_rc, size)
+            })
+        });
+        let mut cache = self.cache.borrow_mut();
+        if let Some(entry) = obj.cached_rendering_data.get_entry(&mut cache) {
+            entry.caret = Some((caret_tracker, caret_rect));
+            if new_tracker {
+                cache.new_trackers.push(item_rc.downgrade());
+            }
+        }
+    }
     #[cfg(feature = "path")]
     forward_rendering_call!(fn draw_path(Path));
     forward_rendering_call!(fn draw_box_shadow(BoxShadow));

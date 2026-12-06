@@ -2240,3 +2240,70 @@ fn unchanged_subtrees_are_skipped() {
     few_visited();
     assert!(!window.draw_if_needed(|_| { unreachable!() }));
 }
+
+/// Tetogram: the caret of a `TextInput` (showing, blinking, hiding) and its selection repaint
+/// only where they were and where they are, not the whole `TextInput`.
+#[test]
+fn text_input_caret_repaints_only_the_caret() {
+    slint::slint! {
+        #[edition = "1.19"]
+        export component Ui inherits Window {
+            background: black;
+            callback focus-input();
+            focus-input => { input.focus(); }
+            callback unfocus-input();
+            unfocus-input => { input.clear-focus(); }
+            callback select-all();
+            select-all => { input.select-all(); }
+            input := TextInput {
+                x: 10phx;
+                y: 10phx;
+                width: 400phx;
+                height: 30phx;
+                text: "Hello";
+                font-size: 16phx;
+                color: white;
+            }
+        }
+    }
+
+    slint::platform::set_platform(Box::new(TestPlatform)).ok();
+    let ui = Ui::new().unwrap();
+    let window = WINDOW.with(|x| x.clone());
+    window.set_size(slint::PhysicalSize::new(450, 60));
+    ui.show().unwrap();
+    assert!(window.draw_if_needed(|renderer| {
+        do_test_render_region(renderer, 0, 0, 450, 60);
+    }));
+    assert!(!window.draw_if_needed(|_| { unreachable!() }));
+
+    // Checks that the repainted region is about a caret (a few pixels wide, a line high) at the
+    // end of "Hello" (at the left of the input), or `max_width` wide for a selection.
+    let check_region = |max_width: u32| {
+        assert!(window.draw_if_needed(|renderer| {
+            let mut buffer = vec![TestPixel(false); 500 * 500];
+            let r = renderer.render(buffer.as_mut_slice(), 500);
+            let (origin, size) = (r.bounding_box_origin(), r.bounding_box_size());
+            assert!(size.width > 0 && size.width <= max_width, "{origin:?} {size:?}");
+            assert!(size.height > 10 && size.height <= 32, "{origin:?} {size:?}");
+            assert!(
+                origin.x >= 9 && origin.x + (size.width as i32) < 10 + 100,
+                "{origin:?} {size:?}"
+            );
+            assert!(origin.y >= 9 && origin.y + (size.height as i32) <= 41, "{origin:?} {size:?}");
+        }));
+        assert!(!window.draw_if_needed(|_| { unreachable!() }));
+    };
+
+    // The caret shows.
+    ui.invoke_focus_input();
+    check_region(8);
+    // It hides.
+    ui.invoke_unfocus_input();
+    check_region(8);
+    // The selection of all of "Hello".
+    ui.invoke_focus_input();
+    check_region(8);
+    ui.invoke_select_all();
+    check_region(80);
+}

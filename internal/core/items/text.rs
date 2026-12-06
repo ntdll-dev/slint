@@ -1190,6 +1190,21 @@ pub struct TextInput {
     text_change_tracker: crate::properties::ChangeTracker,
 }
 
+crate::thread_local! {
+    /// Tetogram: set while the partial renderer draws a `TextInput` whose caret and selection it
+    /// tracks apart, see [`TextInput::caret_and_selection_rect`].
+    static CARET_TRACKED_APART: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Tetogram: calls `f`, which draws a `TextInput`, without tracking what only its caret and
+/// selection depend on (see [`TextInput::caret_and_selection_rect`]).
+pub(crate) fn with_caret_tracked_apart<R>(f: impl FnOnce() -> R) -> R {
+    let was = CARET_TRACKED_APART.with(|apart| apart.replace(true));
+    let result = f();
+    CARET_TRACKED_APART.with(|apart| apart.set(was));
+    result
+}
+
 impl Item for TextInput {
     fn init(self: Pin<&Self>, self_rc: &ItemRc) {
         // Seed the mirror so the change handler doesn't treat the initial text as external.
@@ -2583,10 +2598,22 @@ impl TextInput {
                 (composition, cur..cur, None)
             }
         } else {
-            let (selection_anchor_pos, selection_cursor_pos) = self.selection_anchor_and_cursor();
+            // Tetogram: the partial renderer tracks these apart, see `caret_and_selection_rect`.
+            let read_caret = || {
+                (
+                    self.selection_anchor_and_cursor(),
+                    self.cursor_position(&text),
+                    self.cursor_visible(),
+                )
+            };
+            let ((selection_anchor_pos, selection_cursor_pos), cursor_position, cursor_visible) =
+                if CARET_TRACKED_APART.with(|apart| apart.get()) {
+                    crate::properties::evaluate_no_tracking(read_caret)
+                } else {
+                    read_caret()
+                };
             let selection_range = selection_anchor_pos..selection_cursor_pos;
-            let cursor_position = self.cursor_position(&text);
-            let cursor_visible = self.cursor_visible() && self.enabled();
+            let cursor_visible = cursor_visible && self.enabled();
             let cursor_position = if cursor_visible && selection_range.is_empty() {
                 Some(cursor_position)
             } else {
@@ -2635,6 +2662,52 @@ impl TextInput {
             byte_offset,
             affinity,
         )
+    }
+
+    /// Tetogram: where the caret and the selection are drawn, in the item's coordinates, padded by
+    /// a pixel: the caret's rectangle at the cursor whether it shows now or not (so that blinking
+    /// on repaints it), and the extent of the selection (on one line, between its ends; on several,
+    /// the whole width). Reads what only they depend on: the cursor's visibility and the cursor and
+    /// anchor positions.
+    ///
+    /// The partial renderer evaluates it in a tracker of its own and draws the `TextInput` within
+    /// [`with_caret_tracked_apart`], which leaves these out of the item's rendering tracker: when
+    /// only they change, as when the caret blinks, it repaints the old and the new region of this
+    /// rather than the whole item.
+    pub(crate) fn caret_and_selection_rect(
+        self: Pin<&Self>,
+        window_adapter: &Rc<dyn WindowAdapter>,
+        self_rc: &ItemRc,
+    ) -> LogicalRect {
+        let _ = self.cursor_visible();
+        let (anchor, cursor) = self.selection_anchor_and_cursor();
+        let mut rect = self.cursor_rect(window_adapter, self_rc);
+        if anchor != cursor {
+            let start = self.cursor_rect_for_byte_offset(
+                anchor,
+                TextCursorAffinity::NextCharacter,
+                window_adapter,
+                self_rc,
+            );
+            let end = self.cursor_rect_for_byte_offset(
+                cursor,
+                TextCursorAffinity::PreviousCharacter,
+                window_adapter,
+                self_rc,
+            );
+            let selection = if start.min_y() == end.min_y() {
+                start.union(&end)
+            } else {
+                let (top, bottom) =
+                    (start.min_y().min(end.min_y()), start.max_y().max(end.max_y()));
+                LogicalRect::new(
+                    LogicalPoint::new(0 as Coord, top),
+                    LogicalSize::new(self.width().get(), bottom - top),
+                )
+            };
+            rect = rect.union(&selection);
+        }
+        rect.inflate(1 as Coord, 1 as Coord)
     }
 
     /// The caret's rectangle at its current position and affinity.
