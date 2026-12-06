@@ -236,8 +236,22 @@ impl TextParagraph {
                             glyph_index += glyph_run.glyphs().count();
                             &control_glyphs[start..glyph_index]
                         };
-                        // Tetogram: the characters of an image, drawn as the image.
+                        // Tetogram: the characters of an image, drawn as the image; only the
+                        // ellipsis of a line cut among images is drawn with them.
                         if super::inline_images::is_hidden_run(&glyph_run.run()) {
+                            if let Some((ellipsis_glyph, ellipsis_font, font_size)) =
+                                elision.as_ref().and_then(|e| e.ellipsis_for_run(this_run))
+                            {
+                                item_renderer.draw_glyph_run(
+                                    &ellipsis_font,
+                                    font_size,
+                                    bytemuck::cast_slice(glyph_run.run().normalized_coords()),
+                                    &fontique::Synthesis::default(),
+                                    default_fill_brush.clone(),
+                                    para_y,
+                                    &mut core::iter::once(ellipsis_glyph),
+                                );
+                            }
                             continue;
                         }
                         let mut run_control_glyphs = run_control_glyphs.iter();

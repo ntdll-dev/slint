@@ -156,15 +156,20 @@ pub(super) fn layout(
             _ => return None,
         }?;
         let glyph = run.positioned_glyphs().next()?;
-        Some((glyph, run.run().font().clone()))
+        Some((glyph, run.run().font().clone(), run.run().font_size()))
     };
 
     let elision_info = if let (TextOverflow::Elide, Some(max_physical_width)) =
         (options.text_overflow, max_physical_width)
     {
-        get_ellipsis_glyph(font_context).map(|(ellipsis_glyph, font_for_ellipsis_glyph)| {
-            ElisionInfo { ellipsis_glyph, font_for_ellipsis_glyph, max_physical_width }
-        })
+        get_ellipsis_glyph(font_context).map(
+            |(ellipsis_glyph, font_for_ellipsis_glyph, ellipsis_font_size)| ElisionInfo {
+                ellipsis_glyph,
+                font_for_ellipsis_glyph,
+                ellipsis_font_size,
+                max_physical_width,
+            },
+        )
     } else {
         None
     };
@@ -172,6 +177,21 @@ pub(super) fn layout(
     let mut para_y = 0.0;
     for para in paragraphs.iter_mut() {
         para.layout.break_all_lines(max_physical_width.map(|width| width.get()));
+        // Tetogram: parley's line breaker starts in the wrapping mode and only takes the text's
+        // `no-wrap` with the first character, so an image at the start of a paragraph is a place
+        // to wrap at. A paragraph that doesn't wrap is one line: lay out such a broken one
+        // again without a width (it overflows anyway, and so is aligned to the start).
+        if layout_builder.text_wrap == TextWrap::NoWrap
+            && !para.inline_images.is_empty()
+            && para.layout.lines().any(|line| {
+                matches!(
+                    line.break_reason(),
+                    parley::layout::BreakReason::Regular | parley::layout::BreakReason::Emergency
+                )
+            })
+        {
+            para.layout.break_all_lines(None);
+        }
         para.layout.align(inputs.alignment, parley::AlignmentOptions::default());
 
         para.y = PhysicalLength::new(para_y);
@@ -266,6 +286,8 @@ fn line_limit_cut(paragraphs: &[TextParagraph], max_lines: usize) -> Option<(usi
 struct ElisionInfo {
     ellipsis_glyph: parley::layout::Glyph,
     font_for_ellipsis_glyph: parley::FontData,
+    /// Tetogram: the size of the text's font, for an ellipsis on a line without visible text.
+    ellipsis_font_size: f32,
     max_physical_width: PhysicalLength,
 }
 
@@ -580,11 +602,14 @@ impl Layout {
                 .find_map(|run| run.positioned_glyphs().find(|glyph| cut.keeps(glyph)))
                 .map_or(content_right, |glyph| glyph.x)
                 .max(content_left);
-            // Tetogram: not in the run of an image's characters, which isn't drawn.
-            let run = runs().position(|run| {
-                run.offset() + run.advance() > ellipsis_end
-                    && !super::inline_images::is_hidden_run(&run.run())
-            });
+            // Tetogram: in a run of visible text if there is one, not in the run of an image's
+            // characters, which isn't drawn.
+            let run = runs()
+                .position(|run| {
+                    run.offset() + run.advance() > ellipsis_end
+                        && !super::inline_images::is_hidden_run(&run.run())
+                })
+                .or_else(|| runs().position(|run| run.offset() + run.advance() > ellipsis_end));
             (ellipsis_end - ellipsis_advance, run.unwrap_or(runs().count().saturating_sub(1)))
         } else {
             let ellipsis_start = runs()
@@ -604,12 +629,15 @@ impl Layout {
                     _ => None,
                 })
                 .map_or(ellipsis_start, |x| x.min(ellipsis_start));
-            // Tetogram: not in the run of an image's characters, which isn't drawn.
-            let run = runs()
-                .enumerate()
-                .take_while(|(_, run)| run.offset() < ellipsis_start)
+            // Tetogram: in the run of visible text it follows, not in the run of an image's
+            // characters, which isn't drawn; when only images come before the cut, in the run
+            // of the characters of the image at the cut.
+            let before_cut =
+                || runs().enumerate().take_while(|(_, run)| run.offset() < ellipsis_start);
+            let run = before_cut()
                 .filter(|(_, run)| !super::inline_images::is_hidden_run(&run.run()))
                 .last()
+                .or_else(|| before_cut().last())
                 .map_or(0, |(index, _)| index);
             (ellipsis_start, run)
         };
@@ -620,7 +648,15 @@ impl Layout {
         // The ellipsis glyph comes from a standalone layout; place it on this run's baseline so it
         // lands on the right line (not just the first one).
         ellipsis_glyph.y = run.baseline();
-        let font_size = PhysicalLength::new(run.run().font_size());
+        // Tetogram: the run of an image's characters has a font too small to see; the ellipsis
+        // takes the size of the line's text then, or of the text's font without any.
+        let font_size = PhysicalLength::new(if super::inline_images::is_hidden_run(&run.run()) {
+            runs()
+                .find(|run| !super::inline_images::is_hidden_run(&run.run()))
+                .map_or(info.ellipsis_font_size, |run| run.run().font_size())
+        } else {
+            run.run().font_size()
+        });
         Some(LineElision {
             cut,
             ellipsis_run,

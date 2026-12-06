@@ -27,3 +27,4 @@ This is a fork of [Slint](https://github.com/slint-ui/slint) used by
 - `femtovg: repaint only what changed with OpenGL (buffer age, swap with damage)`
 - `tests: FemtoVG partial frames equal full frames (EGL pbuffer swap chains of 1-3 buffers)`
 - `examples: FemtoVG partial repaint benchmark (24 px spinner over a window of text)`
+- `core: StyledText images keep a no-wrap line whole and an elided line cut among them shows its ellipsis`

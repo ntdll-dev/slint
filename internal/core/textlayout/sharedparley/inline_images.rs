@@ -447,6 +447,97 @@ mod tests {
         assert!((first_cut.unwrap().2.x - ellipsis.x).abs() < 0.01);
     }
 
+    fn emoji_styles(text: &str) -> Vec<(Range<usize>, StyledTextStyle)> {
+        text.match_indices('😀')
+            .map(|(start, emoji_text)| (start..start + emoji_text.len(), emoji(18., 18., 4.)))
+            .collect()
+    }
+
+    fn limited_to(width: f32, overflow: TextOverflow) -> LayoutOptions {
+        LayoutOptions {
+            max_width: Some(LogicalLength::new(width)),
+            text_overflow: overflow,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn no_wrap_keeps_a_line_with_images_whole() {
+        // Images at the start (where parley has no wrap mode yet), in the middle, at the end,
+        // and only images, all wider than the width.
+        for text in [
+            "😀 partial repaint of a big tree of items",
+            "😀😀 partial repaint of a big tree of items",
+            "partial 😀 repaint of a big tree 😀 of items",
+            "partial repaint of a big tree of items 😀😀😀😀",
+            "😀😀😀😀😀😀😀😀😀😀😀😀",
+        ] {
+            for overflow in [TextOverflow::Clip, TextOverflow::Elide] {
+                let layout = layout_parts_with(
+                    text,
+                    &emoji_styles(text),
+                    TextWrap::NoWrap,
+                    limited_to(60., overflow),
+                );
+                assert_eq!(line_count(&layout), 1, "{text:?} {overflow:?}");
+            }
+        }
+        // A newline still breaks.
+        let text = "😀 partial repaint\n😀 of a big tree of items";
+        let layout = layout_parts_with(
+            text,
+            &emoji_styles(text),
+            TextWrap::NoWrap,
+            limited_to(60., TextOverflow::Clip),
+        );
+        assert_eq!(line_count(&layout), 2);
+        // And word wrap still wraps.
+        let text = "😀 partial repaint of a big tree of items";
+        let layout = layout_parts_with(
+            text,
+            &emoji_styles(text),
+            TextWrap::WordWrap,
+            limited_to(60., TextOverflow::Clip),
+        );
+        assert!(line_count(&layout) > 1);
+    }
+
+    #[test]
+    fn an_elided_line_that_starts_with_images_shows_the_ellipsis() {
+        // The cut falls among the images (no text before it), behind them in the text, or the
+        // line is only images.
+        for (text, width) in [
+            ("😀😀😀😀😀😀 partial repaint", 70.),
+            ("😀😀 partial repaint of a big tree of items", 90.),
+            ("😀😀😀😀😀😀😀😀😀😀😀😀", 70.),
+        ] {
+            let layout = layout_parts_with(
+                text,
+                &emoji_styles(text),
+                TextWrap::NoWrap,
+                limited_to(width, TextOverflow::Elide),
+            );
+            let paragraph = &layout.paragraphs[0];
+            let line = paragraph.layout.lines().next().unwrap();
+            let elision = layout.line_elision(&line, false, false).expect("elided");
+            let run_count = line
+                .items()
+                .filter(|item| matches!(item, parley::PositionedLayoutItem::GlyphRun(_)))
+                .count();
+            let (ellipsis, _, font_size) = (0..run_count)
+                .find_map(|index| elision.ellipsis_for_run(index))
+                .expect("an ellipsis");
+            // In the size of the text, not the hidden one of an image's characters.
+            assert!((font_size.get() - 14.).abs() < 0.01, "{text:?}: {font_size:?}");
+            assert!(ellipsis.x + ellipsis.advance <= width + 0.01, "{text:?}");
+            for (_, _, inline_box) in boxes(&layout) {
+                if elision.keeps_box(inline_box.x, inline_box.x + inline_box.width) {
+                    assert!(inline_box.x + inline_box.width <= ellipsis.x + 0.01, "{text:?}");
+                }
+            }
+        }
+    }
+
     #[test]
     fn copying_gives_the_characters_of_the_image() {
         let text = "ab 😀 cd";
