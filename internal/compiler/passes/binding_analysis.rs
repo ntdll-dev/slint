@@ -1625,6 +1625,8 @@ fn visit_implicit_layout_info_dependencies(
             vis(&NamedReference::new(item, SmolStr::new_static("trailing-width")).into(), N);
             if orientation == Orientation::Vertical {
                 vis(&NamedReference::new(item, SmolStr::new_static("trailing-height")).into(), N);
+                // Tetogram: like `line-height-factor` of `Text`, only the height depends on it.
+                vis(&NamedReference::new(item, SmolStr::new_static("line-height")).into(), N);
             }
             // A line dropped by the limit is also excluded from the content widths, so
             // `max-lines` is a dependency of both orientations, not just the height.

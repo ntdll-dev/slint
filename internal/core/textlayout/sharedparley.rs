@@ -140,6 +140,8 @@ pub use super::DEFAULT_FONT_SIZE;
 mod cache;
 mod draw;
 mod layout;
+#[cfg(test)]
+mod line_height_tests;
 mod selection;
 mod shaping;
 #[cfg(test)]
@@ -169,7 +171,7 @@ use shaping::{
 /// and released before `f` runs, as glyph drawing inside `f` re-enters it.
 /// `f` runs with the cache entry checked out, which keeps the whole [`TextLayoutCache`] borrowed.
 /// So `f` must not read properties: a binding that measures text would panic.
-/// The wrap mode, line-height factor and scale factor the cache entry is keyed on come from
+/// The wrap mode, line height and scale factor the cache entry is keyed on come from
 /// `layout_builder`, so shaping and layout cannot disagree about them.
 ///
 /// Returns `None` only when `window` has no Slint context yet.
@@ -191,7 +193,7 @@ fn with_text_layout<R>(
         cache,
         item_rc,
         text_wrap,
-        layout_builder.line_height_factor,
+        layout_builder.line_height_key(),
         text.measures_width_only(),
         window,
         &|| shape_paragraphs(text, item_rc, text_wrap, scale_factor, font_context),

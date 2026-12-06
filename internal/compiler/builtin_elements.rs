@@ -1298,6 +1298,12 @@ fn build(l: &mut Loader) {
         /// bottom of the line. Zero means the height of a line of the default font.
         /// \default 0
         in property <length> trailing-height;
+        /// Tetogram: the height of every line, whatever the fonts of its text. The space added
+        /// to (or taken from) the natural line height of the font is split half above and half
+        /// below the glyphs, like the leading of `line-height-factor`. Zero keeps the natural
+        /// line height.
+        /// \default 0
+        in property <length> line-height;
         /// The styled text rendered, using CommonMark markup with additional HTML tags for styling.
         /// \default ""
         in property <styled-text> text;

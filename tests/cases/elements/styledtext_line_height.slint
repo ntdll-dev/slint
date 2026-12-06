@@ -1,0 +1,66 @@
+// Copyright © Tetogram contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
+// Tetogram: `line-height` gives every line of a `StyledText` the same height, whatever the
+// font: one line is that high, and wrapped lines and paragraphs follow each other that far
+// apart. Zero, the default, keeps the natural line height of the font.
+
+import "../../../demos/printerdemo/ui/fonts/Inter-24pt-Regular.ttf";
+
+export component TestCase inherits Window {
+    width: 400px;
+    height: 300px;
+    default-font-family: "Inter 24pt";
+    default-font-size: 13px;
+
+    natural := StyledText {
+        text: @markdown("Hello **world**");
+    }
+    zero := StyledText {
+        text: @markdown("Hello **world**");
+        line-height: 0px;
+    }
+    one := StyledText {
+        text: @markdown("Hello **world**");
+        line-height: 18px;
+    }
+    taller := StyledText {
+        text: @markdown("Hello **world**");
+        line-height: 30px;
+    }
+    paragraphs := StyledText {
+        text: @markdown("Hello\n\n**world**\n\nagain");
+        line-height: 18px;
+    }
+    wrapped := StyledText {
+        width: one.preferred-width - 10px;
+        text: @markdown("Hello **world**");
+        line-height: 18px;
+    }
+
+    out property <bool> test-default: zero.preferred-height == natural.preferred-height;
+    out property <bool> test-one-line: one.preferred-height == 18px
+        && taller.preferred-height == 30px
+        // The line height doesn't widen the text.
+        && one.preferred-width == natural.preferred-width;
+    out property <bool> test-lines: paragraphs.preferred-height == 3 * 18px
+        && wrapped.preferred-height == 2 * 18px;
+    out property <bool> test: test-default && test-one-line && test-lines;
+}
+
+/*
+```rust
+let instance = TestCase::new().unwrap();
+assert!(instance.get_test_default());
+assert!(instance.get_test_one_line());
+assert!(instance.get_test_lines());
+```
+
+```cpp
+auto handle = TestCase::create();
+const TestCase &instance = *handle;
+assert(instance.get_test_default());
+assert(instance.get_test_one_line());
+assert(instance.get_test_lines());
+```
+*/

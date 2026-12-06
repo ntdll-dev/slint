@@ -580,8 +580,11 @@ impl RendererSealed for TestingWindow {
                 .take(max_lines)
                 .fold((0, 0), |(len, count), line| (len.max(line.len()), count + 1));
             let width = max_line_len as f32 * pixel_size;
-            let height = num_lines.max(1) as f32
-                * fixed_test_font_line_height(text_item.line_height_factor(), pixel_size);
+            let line_height = text_item.line_height().map_or_else(
+                || fixed_test_font_line_height(text_item.line_height_factor(), pixel_size),
+                |line_height| line_height.get(),
+            );
+            let height = num_lines.max(1) as f32 * line_height;
             LogicalSize::new(width, height)
         } else {
             sharedparley::text_size(self, text_item, item_rc, max_width, text_wrap, None)

@@ -1,0 +1,43 @@
+// Copyright © Tetogram contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
+// Tetogram: `line-height` of a `StyledText`. The same paragraphs (one wraps) with the natural
+// line height on the left and 22px lines on the right: the glyphs sit in the middle of the
+// taller lines, and the selection covers each line whole.
+// Skia font rendering is not consistent across platforms
+//ignore:skia
+// The embedded bitmap fonts of the software renderer lay text out without parley.
+//ignore: software-embed-assets
+// SIZE=160x96
+
+export component TestCase inherits Window {
+    width: 160px;
+    height: 96px;
+    background: lightgray;
+
+    natural := StyledText {
+        x: 0px;
+        y: 0px;
+        width: 78px;
+        height: 96px;
+        default-color: #025;
+        default-font-size: 12px;
+        text: @markdown("Normal **Bold** wraps here\n\n*Italic* end");
+        init => {
+            natural.set-selection-offsets(7, 30);
+        }
+    }
+    tall := StyledText {
+        x: 82px;
+        y: 0px;
+        width: 78px;
+        height: 96px;
+        default-color: #025;
+        default-font-size: 12px;
+        line-height: 22px;
+        text: @markdown("Normal **Bold** wraps here\n\n*Italic* end");
+        init => {
+            tall.set-selection-offsets(7, 30);
+        }
+    }
+}

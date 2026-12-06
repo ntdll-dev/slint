@@ -554,6 +554,13 @@ pub trait RenderString: HasFont {
     fn line_height_factor(self: Pin<&Self>) -> Option<f32> {
         None
     }
+    /// Tetogram: the height of every line in logical pixels (`line-height` of a `StyledText`),
+    /// or `None` for the height that [`Self::line_height_factor`] gives. The leading added to
+    /// or taken from the font's natural line height is split half above and half below the
+    /// glyphs, as for the factor. Like the factor, it is never asked for by width measurement.
+    fn line_height(self: Pin<&Self>) -> Option<LogicalLength> {
+        None
+    }
     /// Whether the renderer only measures the width, so a layout shaped with any line height serves.
     fn measures_width_only(self: Pin<&Self>) -> bool {
         false
@@ -564,6 +571,13 @@ pub trait RenderString: HasFont {
     fn trailing_box(self: Pin<&Self>) -> Option<LogicalSize> {
         None
     }
+}
+
+/// Tetogram: maps a `line-height` property value to [`RenderString::line_height`].
+/// Zero, negative and non-finite values mean the natural line height.
+pub fn resolve_line_height(line_height: LogicalLength) -> Option<LogicalLength> {
+    let height = line_height.get() as f32;
+    (height.is_finite() && height > 0.).then_some(line_height)
 }
 
 /// Maps a `line-height-factor` property value to [`RenderString::line_height_factor`].
@@ -599,6 +613,9 @@ impl RenderString for TextForWidth<'_> {
         self.0.link_color()
     }
     fn line_height_factor(self: Pin<&Self>) -> Option<f32> {
+        None
+    }
+    fn line_height(self: Pin<&Self>) -> Option<LogicalLength> {
         None
     }
     fn measures_width_only(self: Pin<&Self>) -> bool {

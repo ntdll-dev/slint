@@ -33,6 +33,9 @@ pub(super) struct LayoutWithoutLineBreaksBuilder {
     font_request: Option<FontRequest>,
     /// See [`crate::item_rendering::RenderString::line_height_factor`].
     pub(super) line_height_factor: Option<f32>,
+    /// Tetogram: the line height in logical pixels, which takes the place of the factor.
+    /// See [`crate::item_rendering::RenderString::line_height`].
+    pub(super) line_height: Option<LogicalLength>,
     pub(super) text_wrap: TextWrap,
     stroke: Option<TextStrokeStyle>,
     pub(super) scale_factor: ScaleFactor,
@@ -61,6 +64,7 @@ impl LayoutWithoutLineBreaksBuilder {
         Self {
             font_request,
             line_height_factor,
+            line_height: None,
             text_wrap,
             stroke,
             scale_factor,
@@ -68,6 +72,54 @@ impl LayoutWithoutLineBreaksBuilder {
             overflow_wrap_anywhere: true,
             trailing_box: None,
         }
+    }
+
+    /// Tetogram: gives every line `line_height` (logical pixels) instead of the height the font
+    /// and the line-height factor give it.
+    pub(super) fn with_line_height(mut self, line_height: Option<LogicalLength>) -> Self {
+        self.line_height = line_height;
+        self
+    }
+
+    /// What the cache entry of the shaped paragraphs is keyed on for the line height: the line
+    /// metrics parley computes depend on it.
+    pub(super) fn line_height_key(&self) -> LineHeightKey {
+        LineHeightKey { factor: self.line_height_factor, absolute: self.line_height }
+    }
+
+    /// The parley line height of the text around which every styled span is laid out, or `None`
+    /// to leave parley's default.
+    fn parley_line_height(&self, font_ctx: &mut FontContext) -> Option<parley::style::LineHeight> {
+        // `FontSizeRelative` scales the line height with each styled span's font size, so a span
+        // in a smaller font (inline code, the hidden characters of an inline image) gets a
+        // smaller line box, centered on its own glyphs, which stays inside the line box of the
+        // text around it rather than stretching the line. (An `Absolute` height would give every
+        // span a box of the full height around its own ascent and descent, and their union is
+        // taller.)
+        if let Some(line_height) = self.line_height {
+            let pixel_size = self.pixel_size.get() as f32;
+            return (pixel_size > 0.).then(|| {
+                parley::style::LineHeight::FontSizeRelative(line_height.get() as f32 / pixel_size)
+            });
+        }
+        // Use the requested font's natural line-height ratio for every run so fallback fonts,
+        // such as the symbol font used for password characters, don't enlarge the line box.
+        let ratio = self
+            .font_request
+            .as_ref()
+            .and_then(|fr| line_height_ratio(font_ctx, fr, self.line_height_factor))?;
+        Some(parley::style::LineHeight::FontSizeRelative(ratio))
+    }
+
+    /// The height of a line of the default font in physical pixels, if known without shaping.
+    fn default_line_height(&self, font_ctx: &mut FontContext) -> Option<f32> {
+        if let Some(line_height) = self.line_height {
+            return Some((line_height * self.scale_factor).get() as f32);
+        }
+        let ratio = self.font_request.as_ref().and_then(|font_request| {
+            line_height_ratio(font_ctx, font_request, self.line_height_factor)
+        })?;
+        Some(ratio * (self.pixel_size * self.scale_factor).get())
     }
 
     /// Tetogram: keeps `size` (logical pixels) free after the last character of the text.
@@ -82,21 +134,13 @@ impl LayoutWithoutLineBreaksBuilder {
         font_ctx: &'a mut FontContext,
         text: &'a str,
     ) -> parley::RangedBuilder<'a, Brush> {
-        // Use the requested font's natural line-height ratio for every run so fallback fonts,
-        // such as the symbol font used for password characters, don't enlarge the line box.
-        // `FontSizeRelative` scales the result with each styled span's font size.
-        let line_height_ratio = self
-            .font_request
-            .as_ref()
-            .and_then(|fr| line_height_ratio(font_ctx, fr, self.line_height_factor));
+        let line_height = self.parley_line_height(font_ctx);
 
         let mut builder =
             layout_ctx.ranged_builder(&mut font_ctx.inner, text, self.scale_factor.get(), false);
 
-        if let Some(ratio) = line_height_ratio {
-            builder.push_default(parley::StyleProperty::LineHeight(
-                parley::style::LineHeight::FontSizeRelative(ratio),
-            ));
+        if let Some(line_height) = line_height {
+            builder.push_default(parley::StyleProperty::LineHeight(line_height));
         }
 
         if let Some(ref font_request) = self.font_request {
@@ -201,11 +245,7 @@ impl LayoutWithoutLineBreaksBuilder {
 
         LAYOUT_CONTEXT.with_borrow_mut(|layout_ctx| {
             let trailing_box = self.trailing_box.filter(|_| last).map(|size| {
-                let line_height = self.font_request.as_ref().and_then(|font_request| {
-                    line_height_ratio(font_context, font_request, self.line_height_factor)
-                });
-                let line_height =
-                    line_height.map(|ratio| ratio * (self.pixel_size * self.scale_factor).get());
+                let line_height = self.default_line_height(font_context);
                 super::trailing_box::inline_box(text, size, line_height)
             });
             let mut builder = self.ranged_builder(layout_ctx, font_context, text);
@@ -284,6 +324,13 @@ impl LayoutWithoutLineBreaksBuilder {
             builder.build(text)
         })
     }
+}
+
+/// The inputs of the line height that shaped paragraphs bake into their line metrics.
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
+pub(super) struct LineHeightKey {
+    factor: Option<f32>,
+    absolute: Option<LogicalLength>,
 }
 
 /// The line-height ratio, relative to the font size, that every shaped line gets.
@@ -408,6 +455,7 @@ pub(super) fn shaping_builder(
         (!stroke_brush.is_transparent()).then_some(stroke_style),
         scale_factor,
     )
+    .with_line_height(text.line_height())
     .with_trailing_box(super::trailing_box::trailing_box(text))
 }
 

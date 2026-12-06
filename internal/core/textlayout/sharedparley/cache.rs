@@ -11,10 +11,11 @@
 //! with the one shaping function every path must share.
 
 use super::layout::RetainedLineBreaking;
-use super::shaping::TextParagraph;
+use super::shaping::{LineHeightKey, TextParagraph};
 use super::*;
 
-/// Shaped paragraphs together with the wrap mode and line-height factor they were shaped with.
+/// Shaped paragraphs together with the wrap mode and line height (factor, or Tetogram's absolute
+/// height) they were shaped with.
 ///
 /// The glyph geometry only depends on (text, font, wrap, line-height factor, scale factor): the
 /// width is applied later by `break_all_lines`, and the fill/stroke/selection brushes only change
@@ -26,7 +27,7 @@ use super::*;
 /// cache as a whole.
 struct CachedParagraphs {
     wrap: TextWrap,
-    line_height_factor: Option<f32>,
+    line_height: LineHeightKey,
     /// What [`super::layout::layout`] derived when it last broke these paragraphs, so an
     /// unchanged-input call can skip the breaking. `None` after a reshape (fresh entries
     /// start without one) and while checked out through the guard.
@@ -217,10 +218,10 @@ impl Drop for CachedParagraphsGuard<'_> {
     }
 }
 
-/// Shapes the text of `item_rc` for `wrap` and `line_height_factor`, reusing the
+/// Shapes the text of `item_rc` for `wrap` and `line_height`, reusing the
 /// `TextLayoutCache` entry when it holds paragraphs shaped for the same wrap mode and none of the
 /// properties `shape` read have changed since. With `width_only`, an entry shaped with any
-/// line-height factor serves, since the line height can't change the width.
+/// line height serves, since the line height can't change the width.
 /// Without a cache or item it just shapes, so the caller doesn't need to special-case that.
 ///
 /// `shape` runs inside the entry's dependency tracker, so everything it reads (the text and the
@@ -229,7 +230,7 @@ pub(super) fn cached_paragraphs<'a>(
     cache: Option<&'a TextLayoutCache>,
     item_rc: Option<&crate::item_tree::ItemRc>,
     wrap: TextWrap,
-    line_height_factor: Option<f32>,
+    line_height: LineHeightKey,
     width_only: bool,
     window: &crate::api::Window,
     shape: &dyn Fn() -> Vec<TextParagraph>,
@@ -259,7 +260,7 @@ pub(super) fn cached_paragraphs<'a>(
             cache.entry_count_estimate.set(cache.entry_count_estimate.get() + 1);
             CachedParagraphs {
                 wrap,
-                line_height_factor,
+                line_height,
                 paragraphs: Some(shape()),
                 line_breaking: None,
                 last_used: 0, // stamped right below, for both a hit and this miss
@@ -267,7 +268,7 @@ pub(super) fn cached_paragraphs<'a>(
         },
         |entry| {
             entry.wrap != wrap
-                || (!width_only && entry.line_height_factor != line_height_factor)
+                || (!width_only && entry.line_height != line_height)
                 || entry.paragraphs.is_none()
         },
     );

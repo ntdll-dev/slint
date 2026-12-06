@@ -255,6 +255,9 @@ pub struct StyledTextItem {
     /// Tetogram: the room kept free after the last character (`updateSkipBlock`).
     pub trailing_width: Property<LogicalLength>,
     pub trailing_height: Property<LogicalLength>,
+    /// Tetogram: the height of every line (`historyTextStyle.lineHeight`); zero for the
+    /// natural one.
+    pub line_height: Property<LogicalLength>,
     pub link_clicked: Callback<StringArg>,
     pub link_color: Property<Color>,
     pub selectable: Property<bool>,
@@ -559,6 +562,10 @@ impl RenderString for StyledTextItem {
 
     fn link_color(self: Pin<&Self>) -> Color {
         self.link_color()
+    }
+
+    fn line_height(self: Pin<&Self>) -> Option<LogicalLength> {
+        crate::item_rendering::resolve_line_height(self.line_height())
     }
 
     fn trailing_box(self: Pin<&Self>) -> Option<LogicalSize> {
