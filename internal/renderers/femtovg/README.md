@@ -21,6 +21,8 @@ holds, when the surface reports the buffer's age (EGL_EXT_buffer_age, GLX_EXT_bu
 and tells the compositor what changed (EGL_KHR/EXT_swap_buffers_with_damage). A buffer of
 unknown age, a resize, a scale factor change or a rendering notifier that may draw (one set
 with `set_rendering_notifier` rather than `set_non_drawing_rendering_notifier`) repaints all.
+Frames of a resize or a scale factor change, and those with such a notifier, are drawn as
+without partial repainting, without computing what changed.
 
 - `SLINT_FEMTOVG_PARTIAL=0` turns it off.
 - `SLINT_DEBUG_PARTIAL=1` outlines each repainted rectangle, in a colour that changes with

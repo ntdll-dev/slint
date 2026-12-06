@@ -7,7 +7,7 @@
 //!
 //! - `anim` (default): three 6 px typing dots in the header, animated forever.
 //! - `scroll`: the history scrolls by a few pixels every frame.
-//! - `resize`: the window width changes every frame.
+//! - `resize`: the window's width and height change every frame.
 //!
 //! After a warm-up it measures for `MEASURE_SECONDS` seconds (10 by default), prints the frames,
 //! the CPU time of the process per second and per frame, and the time from `BeforeRendering` to
@@ -320,9 +320,10 @@ fn main() -> Result<(), slint::PlatformError> {
                 let Some(main) = main.upgrade() else { return };
                 let n = step.get();
                 step.set(n + 1);
+                // Like dragging a corner: both sides change, by 4 and 2 px a step.
                 let phase = (n % 200) as f32;
-                let w = if phase < 100. { 1200. + phase * 4. } else { 1200. + (200. - phase) * 4. };
-                main.window().set_size(slint::LogicalSize::new(w, 900.));
+                let d = if phase < 100. { phase } else { 200. - phase };
+                main.window().set_size(slint::LogicalSize::new(1200. + d * 4., 800. + d * 2.));
             }
         }),
         _ => {}

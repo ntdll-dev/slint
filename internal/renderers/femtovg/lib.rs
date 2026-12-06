@@ -261,8 +261,18 @@ impl<B: GraphicsBackend> FemtoVGRenderer<B> {
             .partial_rendering_state
             .as_ref()
             .filter(|_| render_target == femtovg::RenderTarget::Screen);
+        // After a resize or with a drawing notifier, nothing is known about the difference with
+        // the frame before: the whole frame is drawn, and the buffer's age doesn't matter.
+        let can_repaint_part = partial_state.is_some() && {
+            let geometry = (surface_size, window_inner.scale_factor());
+            let same_geometry = self.last_frame_geometry.replace(Some(geometry)) == Some(geometry);
+            same_geometry
+                && rotation_angle_degrees == 0.
+                && translation == (0., 0.)
+                && !self.rendering_notifier_may_draw.get()
+        };
         let buffer_age =
-            if partial_state.is_some() { self.graphics_backend.buffer_age(&surface) } else { 0 };
+            if can_repaint_part { self.graphics_backend.buffer_age(&surface) } else { 0 };
         // `None` damages the whole frame.
         let mut damage: Option<Vec<DamageRect>> = None;
         let mut history_pushed = false;
@@ -387,19 +397,10 @@ impl<B: GraphicsBackend> FemtoVGRenderer<B> {
                 let metrics;
                 let mut passes: Vec<partial::DeviceRect> = Vec::new();
 
-                if let Some(partial_state) = partial_state {
+                if let Some(partial_state) = partial_state.filter(|_| can_repaint_part) {
                     let mut partial_renderer = partial_state.create_partial_renderer(item_renderer);
 
-                    let geometry = (surface_size, window_inner.scale_factor());
-                    let same_geometry = self.last_frame_geometry.replace(Some(geometry))
-                        == Some(geometry);
-                    let can_repaint_part = same_geometry
-                        && rotation_angle_degrees == 0.
-                        && translation == (0., 0.)
-                        && !self.rendering_notifier_may_draw.get();
-                    let missed = can_repaint_part
-                        .then(|| self.damage_history.borrow().region_for_age(buffer_age))
-                        .flatten();
+                    let missed = self.damage_history.borrow().region_for_age(buffer_age);
 
                     let logical_window_size = i_slint_core::lengths::logical_size_from_api(
                         window_size.to_logical(window_inner.scale_factor()),
@@ -456,9 +457,8 @@ impl<B: GraphicsBackend> FemtoVGRenderer<B> {
                         }
                     } else {
                         // A buffer of unknown age is repainted as a whole, but the frame
-                        // differs from the previous one only by what changed. After a resize or
-                        // a drawing notifier, nothing is known about the difference.
-                        history.push(can_repaint_part.then_some(this_frame));
+                        // differs from the previous one only by what changed.
+                        history.push(Some(this_frame));
                         if self.partial_debug == partial::DebugMode::Log {
                             i_slint_core::debug_log!(
                                 "FemtoVG: buffer age {buffer_age}, repainting all"
@@ -500,6 +500,15 @@ impl<B: GraphicsBackend> FemtoVGRenderer<B> {
                         }
                     }
                 } else {
+                    if partial_state.is_some() {
+                        // The whole frame is drawn, as without partial repaints (and as fast):
+                        // the dirty region isn't computed. The cache keeps what it knew: its
+                        // trackers keep tracking, and the first frame after the resize compares
+                        // the items with it (and is drawn whole as well, since the history
+                        // doesn't know this one).
+                        self.damage_history.borrow_mut().push(None);
+                        history_pushed = true;
+                    }
                     let mut item_renderer = item_renderer;
                     clear(None);
                     notify_before_rendering()?;

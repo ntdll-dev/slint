@@ -30,3 +30,4 @@ This is a fork of [Slint](https://github.com/slint-ui/slint) used by
 - `core: StyledText images keep a no-wrap line whole and an elided line cut among them shows its ellipsis`
 - `examples: frame cost of a big tree of items (typing dots, scrolling and resizing over ~3000 items)`
 - `core: partial renderer visits only the subtrees where something changed (children trackers) and skips drawing those outside the dirty region`
+- `femtovg: frames repainted whole for a resize are drawn as without partial repainting`
