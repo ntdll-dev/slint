@@ -3662,6 +3662,7 @@ dependencies = [
  "const-field-offset",
  "femtovg",
  "glow 0.18.0",
+ "glutin",
  "i-slint-common",
  "i-slint-core",
  "i-slint-core-macros",

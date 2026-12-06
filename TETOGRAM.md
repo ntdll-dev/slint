@@ -25,3 +25,4 @@ This is a fork of [Slint](https://github.com/slint-ui/slint) used by
 - `core: Window::set_non_drawing_rendering_notifier (renderers keep partial rendering with it)`
 - `core: partial renderer repaints all children of a changed Layer`
 - `femtovg: repaint only what changed with OpenGL (buffer age, swap with damage)`
+- `tests: FemtoVG partial frames equal full frames (EGL pbuffer swap chains of 1-3 buffers)`

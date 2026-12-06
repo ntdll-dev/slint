@@ -60,6 +60,10 @@ i-slint-core = { workspace = true, features = ["image-decoders", "svg"] }
 [dev-dependencies]
 slint = { path = "../../../api/rs/slint", default-features = false, features = ["std", "compat-1-2"] }
 
+# Offscreen OpenGL for the partial rendering test (tests/partial_rendering.rs).
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+glutin = { workspace = true, features = ["egl"] }
+
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ["cfg(slint_nightly_test)"] }
 
