@@ -1203,6 +1203,12 @@ impl<C: RepeatedItemTree + 'static> Repeater<C> {
         };
         // Stop a flick, which would otherwise take over again.
         stop_flick(&flickable_rc.downgrade());
+        // Before the first layout (from an `init`) the model wasn't read yet: reading it for the
+        // first time replaces the repeater's state, the anchored one with this request in it.
+        // Read it now, so that the request waits for the first layout.
+        if self.data().inner.try_borrow().is_ok_and(|inner| inner.anchored.is_none()) {
+            let _ = self.model();
+        }
         let cell =
             self.data().inner.borrow_mut().anchored.get_or_insert_with(Default::default).clone();
         match cell.state.try_borrow_mut() {

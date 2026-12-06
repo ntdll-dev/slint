@@ -1,0 +1,81 @@
+// Copyright © Tetogram contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
+// Tetogram: a scroll that an AnchoredListView gets before its first layout (from the `init` of a
+// component created with its rows already in the model) is done by that layout.
+
+//ignore: cpp,js,pyi
+
+import { AnchoredListView, RowAlign } from "std-widgets.slint";
+
+component Feed {
+    in property <int> count;
+    in property <int> initial-row;
+    in-out property <length> content-y <=> list.content-y;
+    in-out property <bool> stuck <=> list.stick-to-end;
+
+    init => {
+        if self.initial-row >= 0 {
+            list.scroll-to-row(self.initial-row, RowAlign.top, 0, ScrollBehavior.instant);
+        } else {
+            list.scroll-to-end(ScrollBehavior.instant);
+        }
+    }
+
+    list := AnchoredListView {
+        width: 300px;
+        height: 300px;
+        for i in root.count: Rectangle {
+            height: 50px;
+        }
+    }
+}
+
+export component TestCase inherits Window {
+    width: 300px;
+    height: 300px;
+
+    in property <bool> shown;
+    in property <int> initial-row: 30;
+    // The feed's place, kept here while it's gone (like a two-way binding to a property of the
+    // window in an application, which the feed created again starts from).
+    in-out property <length> content-y;
+    in-out property <bool> stuck;
+
+    if root.shown: Feed {
+        count: 50;
+        initial-row: root.initial-row;
+        content-y <=> root.content-y;
+        stuck <=> root.stuck;
+    }
+}
+
+/*
+```rust
+let instance = TestCase::new().unwrap();
+let window = instance.window();
+let frame = || {
+    slint_testing::mock_elapsed_time(16);
+    window.dispatch_event(slint::platform::WindowEvent::PointerMoved {
+        position: slint::LogicalPosition::new(-10., -10.),
+    });
+};
+frame();
+// The feed is created with its 50 rows and asks for row 30 at the top in its `init`.
+instance.set_shown(true);
+frame();
+frame();
+assert_eq!(instance.get_content_y(), -30. * 50.);
+assert!(!instance.get_stuck());
+
+// Created again, asking for the end.
+instance.set_shown(false);
+frame();
+instance.set_initial_row(-1);
+instance.set_shown(true);
+frame();
+frame();
+assert_eq!(instance.get_content_y(), -(50. * 50. - 300.));
+assert!(instance.get_stuck());
+```
+*/

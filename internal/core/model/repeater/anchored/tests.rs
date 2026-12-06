@@ -846,3 +846,34 @@ fn a_two_way_binding_of_content_y_doesnt_turn_off_the_bounds() {
     };
     assert!(props.content_y_driven_by_binding());
 }
+
+#[test]
+fn a_row_requested_before_the_first_pass_ends_at_the_top() {
+    // A list created with its rows (and a `content-y` left by a previous one) that asks for a row
+    // in its `init`, while stuck to the end: nothing is measured yet.
+    for (target, heights) in [
+        (30, (0..50).map(|i| 40. + ((i * 7) % 4) as f32 * 30.).collect::<Vec<f32>>()),
+        (30, (0..50).map(|i| if i < 30 { 40. } else { 140. }).collect()),
+        (30, (0..50).map(|i| if i < 30 { 140. } else { 40. }).collect()),
+        (40, (0..50).map(|i| if i == 49 { 300. } else { 50. }).collect()),
+    ] {
+        let mut h = Harness::with_estimate(Vec::new(), true, 0.);
+        h.config().cache_extent = VIEWPORT;
+        h.ops.heights = heights;
+        h.state.reset();
+        h.drop_instances();
+        h.props.content_y.set(-19719.);
+        h.state.scroll(ScrollRequest::Row {
+            row: target,
+            align: RowAlign::Top,
+            offset: 0.,
+            smooth: false,
+        });
+        h.pass();
+        for _ in 0..3 {
+            h.frame();
+        }
+        assert_close(h.y_of(target).unwrap(), 0.);
+        assert!(!h.stuck());
+    }
+}
