@@ -1,0 +1,50 @@
+// Copyright © Tetogram contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
+// Tetogram: after `scroll-to-row(row, RowAlign.top, …)` the top edge of an AnchoredListView is on
+// the top of that row, and `first-visible-row` is that row, whatever the rounding of the sums of
+// row heights that aren't whole pixels.
+
+//ignore: cpp,js,pyi
+
+import { AnchoredListView, RowAlign } from "std-widgets.slint";
+
+export component TestCase inherits Window {
+    width: 300px;
+    height: 300px;
+
+    out property <int> first-visible-row: list.first-visible-row;
+    out property <int> anchor-row: list.anchor-row;
+
+    public function go(row: int) {
+        list.scroll-to-row(row, RowAlign.top, 0, ScrollBehavior.instant);
+    }
+
+    list := AnchoredListView {
+        width: 300px;
+        height: 300px;
+        for i in 200: Rectangle {
+            height: 37.3px + mod(i * 7, 5) * 13.7px;
+        }
+    }
+}
+
+/*
+```rust
+let instance = TestCase::new().unwrap();
+let window = instance.window();
+let frame = || {
+    slint_testing::mock_elapsed_time(16);
+    window.dispatch_event(slint::platform::WindowEvent::PointerMoved {
+        position: slint::LogicalPosition::new(-10., -10.),
+    });
+};
+frame();
+for row in (0..190).rev() {
+    instance.invoke_go(row);
+    frame();
+    assert_eq!(instance.get_first_visible_row(), row);
+    assert_eq!(instance.get_anchor_row(), row);
+}
+```
+*/

@@ -37,3 +37,4 @@ This is a fork of [Slint](https://github.com/slint-ui/slint) used by
 - `femtovg: resize frames go through the partial renderer when the resize moves only part of the tree`
 - `tests: StyledText screenshot references without link underlines`
 - `core: AnchoredListView keeps a scroll requested before its first layout (from an init)`
+- `compiler: AnchoredListView first-visible-row is the row below an edge on a row boundary`

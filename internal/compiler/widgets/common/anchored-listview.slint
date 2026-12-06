@@ -57,8 +57,10 @@ export component AnchoredListView inherits ScrollView {
 
     // --- State ---
 
-    // The rows at the top and the bottom edges of the viewport, -1 without rows.
-    out property <int> first-visible-row: self.row-at(-self.content-y);
+    // The rows at the top and the bottom edges of the viewport, -1 without rows. An edge on the
+    // boundary of two rows (`scroll-to-row` with `RowAlign.top`) is in the row below it, however
+    // the sums of the heights round.
+    out property <int> first-visible-row: self.row-at(-self.content-y + 0.01px);
     out property <int> last-visible-row: self.row-at(-self.content-y + self.visible-height - 0.01px);
     // The row at the top edge, and how far the edge is below the top of that row: to come back to
     // the same place later with `scroll-to-row(anchor-row, RowAlign.top, -anchor-offset, …)`.
