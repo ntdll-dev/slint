@@ -7,7 +7,21 @@
 //!
 //! - `anim` (default): three 6 px typing dots in the header, animated forever.
 //! - `scroll`: the history scrolls by a few pixels every frame.
-//! - `resize`: the window's width and height change every frame.
+//! - `resize`: the window's width and height change every frame (only the width with
+//!   `WIDTH_ONLY=1`).
+//! - `steps`: the window is resized through the windowing system like Tetogram's renderer
+//!   benchmark does it: a series of ten sizes (both sides, then back), three times by default
+//!   (`ROUNDS`), each `set_size` followed by a wait for the next frame and a 30 ms pause. It
+//!   prints the time from `set_size` to the end of the next frame (latency), the frames drawn
+//!   and the late ones. `ANIM=1` keeps the typing dots animated meanwhile; `WIDTH_ONLY=1`
+//!   changes only the width; `PAUSE_MS` sets the pause (30 ms by default).
+//!
+//! `BUSY_MS` keeps the main thread busy for that long at the end of every frame. Frames
+//! repainted in part leave the CPU idle most of the time, and with a power-saving CPU governor
+//! (amd-pstate-epp with the `power` preference, for example) the core then runs at a lower
+//! clock and wakes up later: a resize after cheap frames takes longer than after full repaints
+//! although it does the same work. `BUSY_MS=1.5` with partial repaints loads the CPU about as
+//! much as full repaints do.
 //!
 //! After a warm-up it measures for `MEASURE_SECONDS` seconds (10 by default), prints the frames,
 //! the CPU time of the process per second and per frame, and the time from `BeforeRendering` to
@@ -75,9 +89,14 @@ slint::slint! {
                 height: 62px;
                 width: 360px;
                 background: i == 3 ? #3a90f0 : transparent;
+                // A round avatar clipping its picture, like a photo.
                 Rectangle {
                     x: 10px; y: 7px; width: 48px; height: 48px; border-radius: 24px;
-                    background: hsv(Math.mod(i * 37, 360), 0.5, 0.9);
+                    clip: true;
+                    Rectangle {
+                        x: -4px; y: -4px; width: 56px; height: 56px;
+                        background: @linear-gradient(135deg, hsv(Math.mod(i * 37, 360), 0.5, 0.9), hsv(Math.mod(i * 37 + 60, 360), 0.6, 0.7));
+                    }
                     Text { text: "AB"; color: white; font-size: 16px; }
                 }
                 Text { x: 68px; y: 9px; width: 200px; text: chat.name; font-size: 14px; font-weight: 600; overflow: elide; }
@@ -136,6 +155,13 @@ slint::slint! {
                     drop-shadow-blur: 2px;
                     drop-shadow-color: #0002;
                     Text { x: 12px; y: 6px; text: "Name " + i; font-size: 13px; color: #3a90f0; font-weight: 600; }
+                    // A reply quote clipped to rounded corners, every fifth message.
+                    if Math.mod(i, 5) == 0: Rectangle {
+                        x: parent.width - 34px; y: 4px; width: 26px; height: 16px; border-radius: 4px;
+                        clip: true;
+                        background: #3a90f022;
+                        Rectangle { x: 0px; width: 3px; background: #3a90f0; }
+                    }
                     body := Text {
                         x: 12px;
                         y: 24px;
@@ -150,13 +176,16 @@ slint::slint! {
             }
         }
 
-        // The composer.
+        // The composer, in a layer (opacity) with a shadow above it.
         Rectangle {
             x: 425px;
             y: parent.height - 50px;
             width: parent.width - 425px;
             height: 50px;
             background: #ffffff;
+            opacity: 0.98;
+            drop-shadow-blur: 6px;
+            drop-shadow-color: #0003;
             Rectangle { height: 1px; y: 0px; background: #dde; }
             Text { x: 52px; text: "Write a message…"; font-size: 14px; color: #99a; }
             for i in 3: Icon { x: i == 0 ? 16px : parent.width - 40px - (i - 1) * 32px; y: 15px; }
@@ -242,6 +271,10 @@ struct Measurement {
     /// in the first frame), and the sum over the measured frames.
     visited_max: usize,
     visited_sum: usize,
+    /// `steps`: when the size of step `n` was set, until its frame is drawn.
+    resize_sent: Option<(Instant, usize)>,
+    /// `steps`: from `set_size` to the end of the next frame.
+    latencies: Vec<Duration>,
 }
 
 fn main() -> Result<(), slint::PlatformError> {
@@ -270,12 +303,18 @@ fn main() -> Result<(), slint::PlatformError> {
         .collect();
     main.set_chats(Rc::new(slint::VecModel::from(chats)).into());
     main.set_messages(Rc::new(slint::VecModel::from(messages)).into());
-    main.set_animate(mode == "anim");
+    main.set_animate(mode == "anim" || std::env::var("ANIM").is_ok_and(|v| v == "1"));
 
     let measurement = Rc::new(RefCell::new(Measurement::default()));
+    let stepper: Rc<RefCell<Option<Rc<dyn Fn(usize)>>>> = Rc::new(RefCell::new(None));
+    let busy = std::env::var("BUSY_MS")
+        .ok()
+        .and_then(|s| s.parse::<f64>().ok())
+        .map(|ms| Duration::from_secs_f64(ms / 1e3));
     main.window()
         .set_non_drawing_rendering_notifier({
             let measurement = measurement.clone();
+            let stepper = stepper.clone();
             move |state, _| {
                 let mut m = measurement.borrow_mut();
                 match state {
@@ -288,6 +327,27 @@ fn main() -> Result<(), slint::PlatformError> {
                             m.draw_times.push(before.elapsed());
                             m.frame_starts.push(Instant::now());
                         }
+                        // `BUSY_MS`: the frame costs that much more CPU (after it is measured).
+                        if let Some(busy) = busy {
+                            let start = Instant::now();
+                            while start.elapsed() < busy {
+                                std::hint::spin_loop();
+                            }
+                        }
+                        // `steps`: the frame of the new size; the next one after the pause.
+                        if let Some((sent, n)) = m.resize_sent.take() {
+                            m.latencies.push(sent.elapsed());
+                            if let Some(step) = stepper.borrow().clone() {
+                                let pause = std::env::var("PAUSE_MS")
+                                    .ok()
+                                    .and_then(|s| s.parse().ok())
+                                    .unwrap_or(30);
+                                slint::Timer::single_shot(
+                                    Duration::from_millis(pause),
+                                    move || step(n + 1),
+                                );
+                            }
+                        }
                     }
                     _ => {}
                 }
@@ -295,6 +355,7 @@ fn main() -> Result<(), slint::PlatformError> {
         })
         .expect("no other rendering notifier");
 
+    let width_only = std::env::var("WIDTH_ONLY").is_ok_and(|v| v == "1");
     // Scrolling or resizing: a change every 6 ms (more than one per frame at 165 Hz).
     let driver = slint::Timer::default();
     let step = Rc::new(std::cell::Cell::new(0u32));
@@ -323,73 +384,152 @@ fn main() -> Result<(), slint::PlatformError> {
                 // Like dragging a corner: both sides change, by 4 and 2 px a step.
                 let phase = (n % 200) as f32;
                 let d = if phase < 100. { phase } else { 200. - phase };
-                main.window().set_size(slint::LogicalSize::new(1200. + d * 4., 800. + d * 2.));
+                let h = if width_only { 800. } else { 800. + d * 2. };
+                main.window().set_size(slint::LogicalSize::new(1200. + d * 4., h));
             }
         }),
         _ => {}
     }
 
-    let start_timer = slint::Timer::default();
-    start_timer.start(slint::TimerMode::SingleShot, Duration::from_secs(2), {
-        let measurement = measurement.clone();
-        move || {
-            measurement.borrow_mut().started =
-                Some((Instant::now(), process_cpu_time(), thread_cpu_time()))
-        }
-    });
-    let stop_timer = slint::Timer::default();
-    stop_timer.start(slint::TimerMode::SingleShot, Duration::from_secs(2 + seconds), {
-        let measurement = measurement.clone();
-        let window = main.as_weak();
-        let mode = mode.clone();
-        move || {
-            let m = measurement.borrow();
-            let (started, cpu_at_start, thread_cpu_at_start) = m.started.unwrap();
-            let wall = started.elapsed().as_secs_f64();
-            let cpu = (process_cpu_time() - cpu_at_start).as_secs_f64();
-            let thread_cpu = (thread_cpu_time() - thread_cpu_at_start).as_secs_f64();
-            let mut draw = m.draw_times.clone();
-            draw.sort();
-            let frames = draw.len().max(1);
-            let percentile =
-                |p: f64| draw[((draw.len() - 1) as f64 * p) as usize].as_secs_f64() * 1e3;
-            let mean = draw.iter().sum::<Duration>().as_secs_f64() * 1e3 / frames as f64;
-            // Frame intervals longer than 1.5 refresh periods (at 165 Hz) count as missed.
-            let missed = m
-                .frame_starts
-                .windows(2)
-                .filter(|w| (w[1] - w[0]).as_secs_f64() > 1.5 / 165.)
-                .count();
-            if let Some(window) = window.upgrade() {
-                let size = window.window().size();
-                println!(
-                    "MODE={mode}, window {}x{} @ {}, SLINT_FEMTOVG_PARTIAL={}",
-                    size.width,
-                    size.height,
-                    window.window().scale_factor(),
-                    std::env::var("SLINT_FEMTOVG_PARTIAL").unwrap_or_default()
-                );
+    // `steps`: one size after another, each once the frame of the previous one is drawn.
+    if mode == "steps" {
+        let rounds: usize = std::env::var("ROUNDS").ok().and_then(|s| s.parse().ok()).unwrap_or(3);
+        // The sizes of Tetogram's renderer benchmark, from a 1280x800 window.
+        let sizes: Vec<(f32, f32)> = [
+            (900., 620.),
+            (1000., 700.),
+            (1100., 760.),
+            (1250., 820.),
+            (1400., 900.),
+            (1600., 1000.),
+            (1500., 950.),
+            (1300., 850.),
+            (1000., 680.),
+            (1280., 800.),
+        ]
+        .into_iter()
+        .map(|(w, h)| (w, if width_only { 800. } else { h }))
+        .collect();
+        let step_fn: Rc<dyn Fn(usize)> = Rc::new({
+            let main = main.as_weak();
+            let measurement = measurement.clone();
+            let stepper = stepper.clone();
+            let mode = mode.clone();
+            move |n| {
+                let Some(main) = main.upgrade() else { return };
+                if n == sizes.len() * rounds {
+                    report(&measurement.borrow(), &mode, &main);
+                    slint::quit_event_loop().ok();
+                    return;
+                }
+                let (w, h) = sizes[n % sizes.len()];
+                measurement.borrow_mut().resize_sent = Some((Instant::now(), n));
+                main.window().set_size(slint::LogicalSize::new(w, h));
+                // No frame for this size (the windowing system didn't apply it): go on after a
+                // second.
+                let measurement = measurement.clone();
+                let stepper = stepper.clone();
+                slint::Timer::single_shot(Duration::from_secs(1), move || {
+                    let lost = measurement.borrow().resize_sent.is_some_and(|(_, i)| i == n);
+                    if lost {
+                        eprintln!("no frame for size {w}x{h}");
+                        measurement.borrow_mut().resize_sent = None;
+                        if let Some(step) = stepper.borrow().clone() {
+                            step(n + 1);
+                        }
+                    }
+                });
             }
-            println!(
-                "{} frames in {wall:.1} s ({:.1} fps, {missed} late); CPU {:.1}% of a core, \
-                 {:.2} ms per frame ({:.2} ms in the main thread); \
-                 BeforeRendering..AfterRendering mean {mean:.2} ms, p50 {:.2} ms, p95 {:.2} ms",
-                draw.len(),
-                draw.len() as f64 / wall,
-                cpu * 100. / wall,
-                cpu * 1e3 / frames as f64,
-                thread_cpu * 1e3 / frames as f64,
-                percentile(0.5),
-                percentile(0.95),
-            );
-            println!(
-                "items visited for the dirty region: {:.0} per frame, {} at most",
-                m.visited_sum as f64 / frames as f64,
-                m.visited_max
-            );
-            slint::quit_event_loop().ok();
-        }
-    });
+        });
+        *stepper.borrow_mut() = Some(step_fn.clone());
+        main.window().set_size(slint::LogicalSize::new(1280., 800.));
+        slint::Timer::single_shot(Duration::from_secs(2), {
+            let measurement = measurement.clone();
+            move || {
+                measurement.borrow_mut().started =
+                    Some((Instant::now(), process_cpu_time(), thread_cpu_time()));
+                step_fn(0);
+            }
+        });
+    }
+    let start_timer = slint::Timer::default();
+    let stop_timer = slint::Timer::default();
+    if mode != "steps" {
+        start_timer.start(slint::TimerMode::SingleShot, Duration::from_secs(2), {
+            let measurement = measurement.clone();
+            move || {
+                measurement.borrow_mut().started =
+                    Some((Instant::now(), process_cpu_time(), thread_cpu_time()))
+            }
+        });
+        stop_timer.start(slint::TimerMode::SingleShot, Duration::from_secs(2 + seconds), {
+            let measurement = measurement.clone();
+            let window = main.as_weak();
+            let mode = mode.clone();
+            move || {
+                if let Some(window) = window.upgrade() {
+                    report(&measurement.borrow(), &mode, &window);
+                }
+                slint::quit_event_loop().ok();
+            }
+        });
+    }
 
     main.run()
+}
+
+fn report(m: &Measurement, mode: &str, window: &Main) {
+    let (started, cpu_at_start, thread_cpu_at_start) = m.started.unwrap();
+    let wall = started.elapsed().as_secs_f64();
+    let cpu = (process_cpu_time() - cpu_at_start).as_secs_f64();
+    let thread_cpu = (thread_cpu_time() - thread_cpu_at_start).as_secs_f64();
+    let percentile = |v: &[Duration], p: f64| {
+        let mut v = v.to_vec();
+        v.sort();
+        v.get(((v.len().max(1) - 1) as f64 * p) as usize).map_or(0., |d| d.as_secs_f64() * 1e3)
+    };
+    let draw = &m.draw_times;
+    let frames = draw.len().max(1);
+    let mean = draw.iter().sum::<Duration>().as_secs_f64() * 1e3 / frames as f64;
+    // Frame intervals longer than 1.5 refresh periods (at 165 Hz) count as missed.
+    let missed =
+        m.frame_starts.windows(2).filter(|w| (w[1] - w[0]).as_secs_f64() > 1.5 / 165.).count();
+    let size = window.window().size();
+    println!(
+        "MODE={mode}, window {}x{} @ {}, SLINT_FEMTOVG_PARTIAL={}",
+        size.width,
+        size.height,
+        window.window().scale_factor(),
+        std::env::var("SLINT_FEMTOVG_PARTIAL").unwrap_or_default()
+    );
+    println!(
+        "{} frames in {wall:.1} s ({:.1} fps, {missed} late); CPU {:.1}% of a core, \
+         {:.2} ms per frame ({:.2} ms in the main thread); \
+         BeforeRendering..AfterRendering mean {mean:.2} ms, p50 {:.2} ms, p95 {:.2} ms",
+        draw.len(),
+        draw.len() as f64 / wall,
+        cpu * 100. / wall,
+        cpu * 1e3 / frames as f64,
+        thread_cpu * 1e3 / frames as f64,
+        percentile(draw, 0.5),
+        percentile(draw, 0.95),
+    );
+    println!(
+        "items visited for the dirty region: {:.0} per frame, {} at most",
+        m.visited_sum as f64 / frames as f64,
+        m.visited_max
+    );
+    if !m.latencies.is_empty() {
+        let l = &m.latencies;
+        println!(
+            "{} resizes: set_size..AfterRendering p50 {:.2} ms, p95 {:.2} ms, max {:.2} ms; \
+             {:.2} frames and {:.2} ms of main thread CPU per resize",
+            l.len(),
+            percentile(l, 0.5),
+            percentile(l, 0.95),
+            percentile(l, 1.0),
+            draw.len() as f64 / l.len() as f64,
+            thread_cpu * 1e3 / l.len() as f64,
+        );
+    }
 }

@@ -33,3 +33,4 @@ This is a fork of [Slint](https://github.com/slint-ui/slint) used by
 - `femtovg: frames repainted whole for a resize are drawn as without partial repainting`
 - `core: the caret and the selection of a TextInput repaint only their region with the partial renderer`
 - `compiler: numbers in Path commands are converted to strings with a dot whatever the locale`
+- `examples: frame cost of resizes through the windowing system (steps mode, CPU load option)`
