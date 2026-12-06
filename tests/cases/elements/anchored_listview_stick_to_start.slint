@@ -1,0 +1,92 @@
+// Copyright © Tetogram contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
+// Tetogram: an AnchoredListView with `stick-to-start` (a chat list, newest first): a list at its
+// start stays at its start when a row moves to the top; scrolled down, a row moving up past the
+// top edge leaves the visible rows in place. See internal/core/model/repeater/anchored.rs.
+
+//ignore: cpp,js,pyi
+
+import { AnchoredListView } from "std-widgets.slint";
+
+export component TestCase inherits Window {
+    width: 300px;
+    height: 300px;
+
+    in property <[length]> rows: [50px, 50px, 50px, 50px, 50px, 50px, 50px, 50px, 50px, 50px];
+    in-out property <length> content-y <=> list.content-y;
+    out property <int> first-visible-row <=> list.first-visible-row;
+    out property <length> anchor-offset <=> list.anchor-offset;
+    out property <bool> stick-to-end <=> list.stick-to-end;
+
+    list := AnchoredListView {
+        width: 300px;
+        height: 300px;
+        stick-to-end: false;
+        can-stick: false;
+        align-to-end: false;
+        stick-to-start: true;
+        estimated-row-height: 50px;
+        for height[i] in root.rows: Rectangle {
+            height: height;
+            background: i.mod(2) == 0 ? blue : red;
+        }
+    }
+
+    out property <bool> test: !list.stick-to-end && list.content-y == 0 && list.first-visible-row == 0;
+}
+
+/*
+```rust
+use slint::{VecModel, Model, LogicalPosition, platform::WindowEvent};
+use std::rc::Rc;
+
+let instance = TestCase::new().unwrap();
+let window = instance.window();
+let rows = Rc::new(VecModel::from(vec![50.; 100]));
+instance.set_rows(rows.clone().into());
+let frame = || {
+    slint_testing::mock_elapsed_time(16);
+    window.dispatch_event(WindowEvent::PointerMoved { position: LogicalPosition::new(-10., -10.) });
+};
+// A row moves to the top: removed, then inserted at 0.
+let move_row = |from: usize, to: usize| {
+    let height = rows.row_data(from).unwrap();
+    rows.remove(from);
+    rows.insert(to, height);
+};
+frame();
+assert!(!instance.get_stick_to_end());
+assert_eq!(instance.get_content_y(), 0.);
+
+// At the start: the moved row shows at the top, the list stays at the start.
+move_row(30, 0);
+frame();
+assert_eq!(instance.get_content_y(), 0.);
+assert_eq!(instance.get_first_visible_row(), 0);
+
+// Scrolled down: a row moving up past the top edge keeps the visible rows in place.
+instance.set_content_y(-2510.);
+frame();
+assert_eq!(instance.get_first_visible_row(), 50);
+move_row(70, 0);
+frame();
+assert_eq!(instance.get_content_y(), -2560.);
+assert_eq!(instance.get_first_visible_row(), 51);
+assert_eq!(instance.get_anchor_offset(), 10.);
+
+// The row cut by the top edge moves up: the view keeps its pixel position.
+move_row(51, 0);
+frame();
+assert_eq!(instance.get_content_y(), -2560.);
+
+// The end of the list doesn't stick: a row loaded after it stays below the viewport.
+instance.set_content_y(-100000.);
+frame();
+assert!(!instance.get_stick_to_end());
+assert_eq!(instance.get_content_y(), -(100. * 50. - 300.));
+rows.push(50.);
+frame();
+assert_eq!(instance.get_content_y(), -(100. * 50. - 300.));
+```
+*/

@@ -15,6 +15,10 @@
 //!   change `content-y` by exactly their height, so what is visible stays where it is;
 //! - when the anchor is the end (`stick-to-end`), content growing at the end stays in view;
 //! - content shorter than the viewport can sit at its end (`align-to-end`);
+//! - a list can stick to its start instead (`stick-to-start`, a chat list like Telegram
+//!   Desktop's `Dialogs::Widget` on `dialogMoved`): rows inserted at the viewport's top edge
+//!   when it's at the top of a row show there, so a list at its start stays at its start, and
+//!   when the row at the edge itself is removed (moves up), the view keeps its pixel position;
 //! - `scroll-to-row` / `scroll-to-end` fly to a row relative to that row, so measuring rows on the
 //!   way doesn't miss the target (Telegram Desktop's `animatedScrollToItem`); a far target jumps
 //!   to `scroll-jump-distance` before it first.
@@ -61,6 +65,7 @@ pub struct AnchoredListViewProps<'a> {
     pub scroll_easing: Pin<&'a Property<EasingCurve>>,
     pub scroll_jump_easing: Pin<&'a Property<EasingCurve>>,
     pub scroll_jump_distance: Pin<&'a Property<LogicalLength>>,
+    pub stick_to_start: Pin<&'a Property<bool>>,
 }
 
 /// The values of the `AnchoredListView` properties other than `stick-to-end`.
@@ -81,6 +86,7 @@ pub struct AnchoredListViewConfig {
     pub scroll_easing: EasingCurve,
     pub scroll_jump_easing: EasingCurve,
     pub scroll_jump_distance: f32,
+    pub stick_to_start: bool,
 }
 
 /// Access to the `AnchoredListView` properties, like [`ListViewProperties`]: typed properties in
@@ -118,6 +124,7 @@ impl AnchoredListViewProperties for AnchoredListViewProps<'_> {
             scroll_easing: self.scroll_easing.get(),
             scroll_jump_easing: self.scroll_jump_easing.get(),
             scroll_jump_distance: self.scroll_jump_distance.get().get() as f32,
+            stick_to_start: self.stick_to_start.get(),
         }
     }
 }
@@ -370,6 +377,11 @@ pub(super) struct AnchoredState {
     request: Option<ScrollRequest>,
     /// Rows were added after the last row since the last pass.
     appended: bool,
+    /// `stick-to-start` of the last pass.
+    stick_to_start: bool,
+    /// With `stick-to-start`, the anchor row was removed since the last pass: the viewport's
+    /// top edge stays here (in content coordinates) rather than at a row.
+    kept_view_top: Option<f32>,
 }
 
 impl Default for AnchoredState {
@@ -386,6 +398,8 @@ impl Default for AnchoredState {
             flight: None,
             request: None,
             appended: false,
+            stick_to_start: false,
+            kept_view_top: None,
         }
     }
 }
@@ -468,7 +482,17 @@ impl AnchoredState {
                 *row += count;
             }
         };
-        if let Some(Anchor::Row { row, .. }) = &mut self.anchor {
+        // With `stick-to-start`, rows inserted at the viewport's top edge, when it's at the top
+        // of the anchor row (or above the first row), show at the edge. The anchor doesn't
+        // follow the rows either while the view keeps its place in pixels.
+        let follows = match self.anchor {
+            Some(Anchor::Row { row, offset }) => {
+                self.kept_view_top.is_none()
+                    && !(self.stick_to_start && index == row && offset <= EPSILON)
+            }
+            _ => false,
+        };
+        if follows && let Some(Anchor::Row { row, .. }) = &mut self.anchor {
             shift(row);
         }
         if let Some(Flight { target: FlightTarget::Row { row, .. }, .. }) = &mut self.flight {
@@ -497,7 +521,18 @@ impl AnchoredState {
                 false
             }
         };
-        if let Some(Anchor::Row { row, offset }) = &mut self.anchor
+        if self.stick_to_start
+            && self.kept_view_top.is_none()
+            && let Some(anchor @ Anchor::Row { row, .. }) = self.anchor
+            && row >= index
+            && row < index + count
+        {
+            // Like Telegram Desktop's chat list, which keeps its `scrollTop` unless a row moves
+            // up past the top edge: when the row at the edge moves up (a chat with a new
+            // message), what's below it stays and the rows above come down into its place.
+            self.kept_view_top = Some(self.view_top_for(anchor));
+        } else if self.kept_view_top.is_none()
+            && let Some(Anchor::Row { row, offset }) = &mut self.anchor
             && shift(row)
         {
             *offset = 0.;
@@ -583,9 +618,11 @@ impl AnchoredState {
                 *row = (*row).min(row_count.saturating_sub(1));
             }
         }
+        self.stick_to_start = config.stick_to_start;
         if row_count == 0 {
             ops.splice(0, ops.len(), 0);
             layout_state.offset = 0;
+            self.kept_view_top = None;
             self.flight = None;
             self.request = None;
             self.viewport_height = listview_height;
@@ -612,6 +649,11 @@ impl AnchoredState {
         let first_pass = self.anchor.is_none();
         self.viewport_height = listview_height;
         self.update_content_geometry(&config);
+        if let Some(view_top) = self.kept_view_top.take()
+            && let Some(Anchor::Row { .. }) = self.anchor
+        {
+            self.anchor = Some(self.row_anchor_at(view_top));
+        }
 
         // Something else set `stick-to-end`.
         let stick_to_end = anchored.stick_to_end();
@@ -650,6 +692,16 @@ impl AnchoredState {
                 });
             }
             _ => {}
+        }
+        // With `stick-to-start`, a view at the start of the content stays there, whatever
+        // changes before the first row (rows inserted there, the top padding).
+        if config.stick_to_start
+            && !user_moved
+            && self.flight.is_none()
+            && self.written_content_y.is_some_and(|y| y >= -EPSILON)
+            && let Some(Anchor::Row { .. }) = self.anchor
+        {
+            self.anchor = Some(self.row_anchor_at(0.));
         }
 
         // Without a height to estimate the others by, measure the row at the anchor first.

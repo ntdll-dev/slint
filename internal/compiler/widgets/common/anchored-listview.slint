@@ -34,6 +34,13 @@ export component AnchoredListView inherits ScrollView {
     in property <length> stick-threshold: 24px;
     // Content shorter than the viewport sits at its end (a history grows upwards).
     in property <bool> align-to-end: true;
+    // The view sticks to the start of the content, for a list sorted newest first (a chat list,
+    // like Telegram Desktop's): rows inserted at the viewport's top edge while it's at the top
+    // of a row (at the start of the content, in particular) show at the edge and push the
+    // visible rows down, instead of going above the viewport; and when the row at the edge is
+    // removed (it moved up), the view keeps its pixel position. Rows inserted above a row that
+    // the edge cuts, or above the edge, still keep the visible rows in place.
+    in property <bool> stick-to-start: false;
     // Room before the first and after the last row, part of `content-height`.
     in property <length> content-padding-top;
     in property <length> content-padding-bottom;

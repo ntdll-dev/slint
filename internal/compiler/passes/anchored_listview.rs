@@ -26,7 +26,7 @@ pub const WIDGET_NAME: &str = "AnchoredListView";
 
 /// The widget's properties that the layout reads, in the order of the fields of
 /// `i_slint_core::model::AnchoredListViewProps`. The layout also writes `stick-to-end`.
-pub const PROPERTIES: [(&str, Type); 14] = [
+pub const PROPERTIES: [(&str, Type); 15] = [
     ("stick-to-end", Type::Bool),
     ("can-stick", Type::Bool),
     ("stick-threshold", Type::LogicalLength),
@@ -41,6 +41,7 @@ pub const PROPERTIES: [(&str, Type); 14] = [
     ("scroll-easing", Type::Easing),
     ("scroll-jump-easing", Type::Easing),
     ("scroll-jump-distance", Type::LogicalLength),
+    ("stick-to-start", Type::Bool),
 ];
 
 /// Whether an element of type `ty` can hold a ListView `for`.

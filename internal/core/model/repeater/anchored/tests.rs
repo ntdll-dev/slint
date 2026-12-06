@@ -877,3 +877,100 @@ fn a_row_requested_before_the_first_pass_ends_at_the_top() {
         assert!(!h.stuck());
     }
 }
+
+/// A chat list: 100 rows of 50 px, sorted newest first, `stick-to-start`.
+fn chat_list() -> Harness {
+    let mut h = Harness::with_estimate(rows(100, 50.), false, 50.);
+    h.config().can_stick = false;
+    h.config().align_to_end = false;
+    h.config().stick_to_start = true;
+    h.pass();
+    assert_close(h.content_y(), 0.);
+    h
+}
+
+/// A chat with a new message moves from `from` to `to`: the model removes it and inserts it.
+fn move_row(h: &mut Harness, from: usize, to: usize) {
+    let height = h.ops.heights[from];
+    h.remove(from, 1);
+    h.insert(to, &[height]);
+}
+
+#[test]
+fn stick_to_start_shows_rows_inserted_at_the_start() {
+    let mut h = chat_list();
+    move_row(&mut h, 30, 0);
+    h.pass();
+    assert_close(h.content_y(), 0.);
+    assert_close(h.y_of(0).unwrap(), 0.);
+    assert_close(h.y_of(1).unwrap(), 50.);
+    h.insert(0, &[50.]);
+    h.pass();
+    assert_close(h.content_y(), 0.);
+    assert_close(h.y_of(2).unwrap(), 100.);
+
+    // With a padding above the rows too.
+    h.config().padding_top = 8.;
+    h.pass();
+    h.insert(0, &[50.]);
+    h.pass();
+    assert_close(h.content_y(), 0.);
+    assert_close(h.y_of(0).unwrap(), 8.);
+
+    // Without `stick-to-start`, the rows in view stay where they are.
+    h.config().stick_to_start = false;
+    h.pass();
+    h.insert(0, &[50.]);
+    h.pass();
+    assert_close(h.content_y(), -50.);
+    assert_close(h.y_of(1).unwrap(), 8.);
+}
+
+#[test]
+fn stick_to_start_keeps_the_visible_rows_when_a_row_moves_up_past_the_top_edge() {
+    let mut h = chat_list();
+    h.user_scroll(2510.);
+    h.pass();
+    assert_close(h.y_of(50).unwrap(), -10.);
+    move_row(&mut h, 70, 0);
+    h.pass();
+    assert_close(h.y_of(51).unwrap(), -10.);
+    assert_close(h.content_y(), -2560.);
+    h.assert_contiguous();
+    // Rows inserted above the edge keep them in place too.
+    h.insert(10, &[50.]);
+    h.pass();
+    assert_close(h.y_of(52).unwrap(), -10.);
+}
+
+#[test]
+fn stick_to_start_shows_a_row_moved_to_the_top_edge() {
+    let mut h = chat_list();
+    h.user_scroll(2500.);
+    h.pass();
+    move_row(&mut h, 70, 50);
+    h.pass();
+    assert_close(h.content_y(), -2500.);
+    assert_close(h.y_of(50).unwrap(), 0.);
+    assert_close(h.y_of(51).unwrap(), 50.);
+}
+
+#[test]
+fn stick_to_start_keeps_the_pixel_position_when_the_row_at_the_top_edge_moves_up() {
+    let mut h = chat_list();
+    h.user_scroll(2510.);
+    h.pass();
+    let below = h.y_of(51).unwrap();
+    move_row(&mut h, 50, 0);
+    h.pass();
+    assert_close(h.content_y(), -2510.);
+    // The row above it came down into its place, the rows below didn't move.
+    assert_close(h.y_of(50).unwrap(), -10.);
+    assert_close(h.y_of(51).unwrap(), below);
+    h.assert_contiguous();
+    // And then the anchor is a row again.
+    h.insert(0, &[50.]);
+    h.pass();
+    assert_close(h.y_of(51).unwrap(), -10.);
+    assert_close(h.content_y(), -2560.);
+}

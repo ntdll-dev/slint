@@ -62,6 +62,7 @@ impl AnchoredListViewProperties for ValueAnchoredListViewProps {
             scroll_easing: self.easing(11),
             scroll_jump_easing: self.easing(12),
             scroll_jump_distance: self.number(13),
+            stick_to_start: self.bool(14),
         }
     }
 }

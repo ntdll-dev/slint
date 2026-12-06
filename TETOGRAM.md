@@ -38,3 +38,4 @@ This is a fork of [Slint](https://github.com/slint-ui/slint) used by
 - `tests: StyledText screenshot references without link underlines`
 - `core: AnchoredListView keeps a scroll requested before its first layout (from an init)`
 - `compiler: AnchoredListView first-visible-row is the row below an edge on a row boundary`
+- `core: AnchoredListView stick-to-start (a chat list at its start stays there, the row at the top edge moving up keeps the pixel position)`
