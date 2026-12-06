@@ -35,3 +35,4 @@ This is a fork of [Slint](https://github.com/slint-ui/slint) used by
 - `compiler: numbers in Path commands are converted to strings with a dot whatever the locale`
 - `examples: frame cost of resizes through the windowing system (steps mode, CPU load option)`
 - `femtovg: resize frames go through the partial renderer when the resize moves only part of the tree`
+- `tests: StyledText screenshot references without link underlines`
