@@ -32,3 +32,4 @@ This is a fork of [Slint](https://github.com/slint-ui/slint) used by
 - `core: partial renderer visits only the subtrees where something changed (children trackers) and skips drawing those outside the dirty region`
 - `femtovg: frames repainted whole for a resize are drawn as without partial repainting`
 - `core: the caret and the selection of a TextInput repaint only their region with the partial renderer`
+- `compiler: numbers in Path commands are converted to strings with a dot whatever the locale`

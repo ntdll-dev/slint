@@ -29,6 +29,10 @@ mod shadow;
 #[cfg(all(test, any(feature = "skia", feature = "femtovg")))]
 mod inline_images;
 
+// Tetogram: `Path` commands built from numbers, in a locale with a decimal comma.
+#[cfg(all(test, feature = "software", any(feature = "skia", feature = "femtovg")))]
+mod path_commands_locale;
+
 #[cfg(test)]
 include!(concat!(env!("OUT_DIR"), "/generated.rs"));
 

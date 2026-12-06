@@ -9,6 +9,7 @@
 //! elements property of the Path element. That way the generators have to deal
 //! with path embedding only as part of the property assignment.
 
+use crate::builtin_functions::BuiltinFunction;
 use crate::diagnostics::BuildDiagnostics;
 use crate::element_type::{BuiltinElement, ElementType};
 use crate::expression_tree::*;
@@ -64,10 +65,12 @@ pub fn compile_paths(
                         }
                     }
                 }
-                expr if expr.ty() == Type::String => Expression::PathData(
-                    crate::expression_tree::Path::Commands(Box::new(commands_expr.expression)),
-                )
-                .into(),
+                expr if expr.ty() == Type::String => {
+                    let mut commands = commands_expr.expression;
+                    unlocalize_number_to_string(&mut commands);
+                    Expression::PathData(crate::expression_tree::Path::Commands(Box::new(commands)))
+                        .into()
+                }
                 _ => {
                     diag.push_error(
                         "The commands property only accepts strings".into(),
@@ -123,6 +126,35 @@ pub fn compile_paths(
         };
 
         elem_.borrow_mut().set_binding(SmolStr::new_static("elements"), path_data_binding);
+    });
+}
+
+/// Tetogram: turns the conversions of numbers to strings in `expr` (as in
+/// `"M " + x + " " + y`), which use the decimal separator of the locale, into
+/// `to-string-unlocalized()`: SVG path commands take a `.` whatever the locale, and a `,` separates
+/// numbers there. Conversions elsewhere (in another property or function whose result the
+/// commands use) are left alone; those need `to-string-unlocalized()` themselves.
+fn unlocalize_number_to_string(expr: &mut Expression) {
+    expr.visit_recursive_mut(&mut |expr| {
+        let Expression::Cast { from, to: Type::String } = expr else { return };
+        let from_ty = from.ty();
+        let is_number = matches!(from_ty, Type::Float32 | Type::Int32);
+        if !is_number && from_ty.as_unit_product().is_none() {
+            return;
+        }
+        let from = std::mem::take(&mut **from);
+        let number = if is_number {
+            from
+        } else {
+            // Another quantity that converts to a string converts to its number, as the
+            // localized conversion does.
+            Expression::Cast { from: Box::new(from), to: Type::Float32 }
+        };
+        *expr = Expression::FunctionCall {
+            function: Callable::Builtin(BuiltinFunction::ToStringUnlocalized),
+            arguments: vec![number],
+            source_location: None,
+        };
     });
 }
 
