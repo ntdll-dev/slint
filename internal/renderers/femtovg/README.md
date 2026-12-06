@@ -13,3 +13,16 @@ You should use the `slint` crate instead.
 
 **WARNING**: This crate does not follow the semver convention for versioning and can
 only be used with `version = "=x.y.z"` in Cargo.toml.
+
+## Partial repainting (OpenGL)
+
+With OpenGL, the renderer repaints only what changed since the frame that the back buffer
+holds, when the surface reports the buffer's age (EGL_EXT_buffer_age, GLX_EXT_buffer_age),
+and tells the compositor what changed (EGL_KHR/EXT_swap_buffers_with_damage). A buffer of
+unknown age, a resize, a scale factor change or a rendering notifier that may draw (one set
+with `set_rendering_notifier` rather than `set_non_drawing_rendering_notifier`) repaints all.
+
+- `SLINT_FEMTOVG_PARTIAL=0` turns it off.
+- `SLINT_DEBUG_PARTIAL=1` outlines each repainted rectangle, in a colour that changes with
+  every frame (outlines of earlier frames stay until their area is repainted);
+  `SLINT_DEBUG_PARTIAL=log` logs the buffer age and the share of the window repainted.

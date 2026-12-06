@@ -204,4 +204,10 @@ impl RenderingMetricsCollector {
     pub fn refresh_mode(&self) -> RefreshMode {
         self.refresh_mode
     }
+
+    /// Whether [`Self::measure_frame_rendered`] draws the frame rate over the scene, which a
+    /// renderer that repaints only the changed parts has to repaint all for.
+    pub fn draws_overlay(&self) -> bool {
+        self.output_overlay
+    }
 }

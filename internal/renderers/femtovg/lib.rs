@@ -18,7 +18,8 @@ use i_slint_core::graphics::{BorderRadius, Rgba8Pixel};
 use i_slint_core::graphics::{euclid, rendering_metrics_collector::RenderingMetricsCollector};
 use i_slint_core::item_rendering::ItemRenderer;
 use i_slint_core::item_tree::ItemTreeWeak;
-use i_slint_core::lengths::PhysicalPx;
+use i_slint_core::lengths::{LogicalRect, PhysicalPx, ScaleFactor};
+use i_slint_core::partial_renderer::{DirtyRegion, PartialRenderingState};
 use i_slint_core::platform::PlatformError;
 use i_slint_core::renderer::{DrawOutcome, RendererSealed};
 use i_slint_core::textlayout::sharedparley;
@@ -38,6 +39,7 @@ mod images;
 mod itemrenderer;
 #[cfg(feature = "opengl")]
 pub mod opengl;
+mod partial;
 #[cfg(feature = "wgpu-30")]
 pub mod wgpu;
 #[cfg(feature = "wgpu-30")]
@@ -67,6 +69,17 @@ fn select_render_target<R: femtovg::Renderer>(
     }
 }
 
+/// A rectangle of a frame in device pixels, with the origin at the top left, for telling the
+/// windowing system which parts of a frame changed, see
+/// [`opengl::OpenGLInterface::swap_buffers_with_damage`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DamageRect {
+    pub x: i32,
+    pub y: i32,
+    pub width: i32,
+    pub height: i32,
+}
+
 /// Result of [`GraphicsBackend::begin_surface_rendering`]. `Skipped` carries the reason,
 /// which propagates to the caller so it can decide whether to re-arm a redraw.
 pub enum BeginRendering<S> {
@@ -89,6 +102,25 @@ pub trait GraphicsBackend {
         &self,
         surface: Self::WindowSurface,
     ) -> Result<(), Box<dyn std::error::Error + Send + Sync>>;
+    /// Whether [`Self::buffer_age`] may report anything but 0, which is when the renderer keeps
+    /// track of what changes from frame to frame.
+    fn supports_buffer_age(&self) -> bool {
+        false
+    }
+    /// The age of the back buffer of `surface`, see
+    /// [`opengl::OpenGLInterface::buffer_age`]; 0 if unknown.
+    fn buffer_age(&self, _surface: &Self::WindowSurface) -> u32 {
+        0
+    }
+    /// Like [`Self::present_surface`], telling the windowing system which parts changed since
+    /// the previous frame (empty for all of it).
+    fn present_surface_with_damage(
+        &self,
+        surface: Self::WindowSurface,
+        _damage: &[DamageRect],
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        self.present_surface(surface)
+    }
     fn with_graphics_api<R>(
         &self,
         callback: impl FnOnce(Option<i_slint_core::api::GraphicsAPI<'_>>) -> R,
@@ -123,6 +155,8 @@ pub trait GraphicsBackend {
 pub struct FemtoVGRenderer<B: GraphicsBackend> {
     maybe_window_adapter: RefCell<Option<Weak<dyn WindowAdapter>>>,
     rendering_notifier: RefCell<Option<Box<dyn RenderingNotifier>>>,
+    /// Whether the notifier may draw, see [`RenderingNotifier::may_draw`].
+    rendering_notifier_may_draw: Cell<bool>,
     canvas: RefCell<Option<CanvasRc<B::Renderer>>>,
     graphics_cache: itemrenderer::ItemGraphicsCache<B::Renderer>,
     layer_cache: itemrenderer::LayerCache<B::Renderer>,
@@ -131,16 +165,28 @@ pub struct FemtoVGRenderer<B: GraphicsBackend> {
     text_layout_cache: sharedparley::TextLayoutCache,
     rendering_metrics_collector: RefCell<Option<Rc<RenderingMetricsCollector>>>,
     rendering_first_time: Cell<bool>,
+    /// What changed in the items since the previous frame, for repainting only that. `None`
+    /// when partial repainting is off (`SLINT_FEMTOVG_PARTIAL=0`) or the backend can't tell
+    /// what its back buffers hold.
+    partial_rendering_state: Option<PartialRenderingState>,
+    damage_history: RefCell<partial::DamageHistory>,
+    /// The surface size and scale factor of the last frame presented: a change repaints all.
+    last_frame_geometry: Cell<Option<(i_slint_core::api::PhysicalSize, f32)>>,
+    partial_debug: partial::DebugMode,
+    frame_count: Cell<u32>,
     // Last field, so that it's dropped last and for example the OpenGL context exists and is current when destroying the FemtoVG canvas
     graphics_backend: B,
 }
 
 impl<B: GraphicsBackend> FemtoVGRenderer<B> {
-    #[cfg(feature = "wgpu-30")]
-    pub(crate) fn new_internal(graphics_backend: B) -> Self {
+    fn new_with_backend(graphics_backend: B) -> Self {
+        let partial_rendering_state = (graphics_backend.supports_buffer_age()
+            && partial::enabled_from_env())
+        .then(PartialRenderingState::default);
         Self {
             maybe_window_adapter: Default::default(),
             rendering_notifier: Default::default(),
+            rendering_notifier_may_draw: Cell::new(false),
             canvas: RefCell::new(None),
             graphics_cache: Default::default(),
             layer_cache: Default::default(),
@@ -149,8 +195,18 @@ impl<B: GraphicsBackend> FemtoVGRenderer<B> {
             text_layout_cache: Default::default(),
             rendering_metrics_collector: Default::default(),
             rendering_first_time: Cell::new(true),
+            partial_rendering_state,
+            damage_history: Default::default(),
+            last_frame_geometry: Cell::new(None),
+            partial_debug: partial::DebugMode::from_env(),
+            frame_count: Cell::new(0),
             graphics_backend,
         }
+    }
+
+    #[cfg(feature = "wgpu-30")]
+    pub(crate) fn new_internal(graphics_backend: B) -> Self {
+        Self::new_with_backend(graphics_backend)
     }
 
     /// Render the scene using OpenGL.
@@ -197,6 +253,19 @@ impl<B: GraphicsBackend> FemtoVGRenderer<B> {
 
         let window_inner = WindowInner::from_pub(window);
         let scale = window_inner.scale_factor().ceil();
+        let scale_factor = ScaleFactor::new(window_inner.scale_factor());
+
+        // An offscreen snapshot target holds no earlier frame to repaint in part, and isn't
+        // presented: it neither uses nor advances the frame history.
+        let partial_state = self
+            .partial_rendering_state
+            .as_ref()
+            .filter(|_| render_target == femtovg::RenderTarget::Screen);
+        let buffer_age =
+            if partial_state.is_some() { self.graphics_backend.buffer_age(&surface) } else { 0 };
+        // `None` damages the whole frame.
+        let mut damage: Option<Vec<DamageRect>> = None;
+        let mut history_pushed = false;
 
         window_inner
             .draw_contents(|components, post_render| -> Result<(), PlatformError> {
@@ -213,58 +282,27 @@ impl<B: GraphicsBackend> FemtoVGRenderer<B> {
                     // We need to care about that `ceil()` when calculating metrics.
                     femtovg_canvas.set_size(surface_size.width, surface_size.height, scale);
                     select_render_target(&mut femtovg_canvas, render_target);
-
-                    // A gradient that isn't opaque blends over what the target holds, which may
-                    // be undefined.
-                    let clear_color =
-                        if let Some(Brush::SolidColor(clear_color)) = &window_background_brush {
-                            Some(self::itemrenderer::to_femtovg_color(clear_color))
-                        } else if window_background_brush.as_ref().is_some_and(|b| !b.is_opaque()) {
-                            Some(femtovg::Color::rgba(0, 0, 0, 0))
-                        } else {
-                            None
-                        };
-                    if let Some(clear_color) = clear_color {
-                        femtovg_canvas.clear_rect(
-                            0,
-                            0,
-                            surface_size.width,
-                            surface_size.height,
-                            clear_color,
-                        );
-                    }
-                }
-
-                {
-                    let mut femtovg_canvas = canvas.borrow_mut();
                     femtovg_canvas.reset();
                     femtovg_canvas.rotate(rotation_angle_degrees.to_radians());
                     femtovg_canvas.translate(translation.0, translation.1);
                 }
 
-                if let Some(notifier_fn) = self.rendering_notifier.borrow_mut().as_mut() {
-                    let mut femtovg_canvas = canvas.borrow_mut();
-                    // For the BeforeRendering rendering notifier callback it's important that this happens *after* clearing
-                    // the back buffer, in order to allow the callback to provide its own rendering of the background.
-                    // femtovg's clear_rect() will merely schedule a clear call, so flush right away to make it immediate.
-
-                    let commands = femtovg_canvas.flush_to_output(surface.render_output());
-                    self.graphics_backend.submit_commands(commands);
-
-                    femtovg_canvas.set_size(surface_size.width, surface_size.height, scale);
-                    select_render_target(&mut femtovg_canvas, render_target);
-                    drop(femtovg_canvas);
-
-                    self.with_graphics_api(|api| {
-                        notifier_fn.notify(RenderingState::BeforeRendering, &api)
-                    })?;
-                }
+                // A gradient that isn't opaque blends over what the target holds, which may
+                // be undefined.
+                let clear_color =
+                    if let Some(Brush::SolidColor(clear_color)) = &window_background_brush {
+                        Some(self::itemrenderer::to_femtovg_color(clear_color))
+                    } else if window_background_brush.as_ref().is_some_and(|b| !b.is_opaque()) {
+                        Some(femtovg::Color::rgba(0, 0, 0, 0))
+                    } else {
+                        None
+                    };
 
                 self.graphics_cache.clear_cache_if_scale_factor_changed(window);
                 self.layer_cache.clear_cache_if_scale_factor_changed(window);
                 self.box_shadow_cache.clear_cache_if_scale_factor_changed(window);
 
-                let mut item_renderer = self::itemrenderer::GLItemRenderer::new(
+                let item_renderer = self::itemrenderer::GLItemRenderer::new(
                     &canvas,
                     &self.graphics_cache,
                     &self.layer_cache,
@@ -277,40 +315,203 @@ impl<B: GraphicsBackend> FemtoVGRenderer<B> {
                     render_target,
                 );
 
-                if let Some(window_item_rc) = window_inner.window_item_rc() {
-                    let window_item =
-                        window_item_rc.downcast::<i_slint_core::items::WindowItem>().unwrap();
-                    if let Brush::SolidColor(..) = window_item.as_pin_ref().background() {
-                        // clear_rect is called earlier
+                let render_scene = |item_renderer: &mut dyn ItemRenderer| {
+                    if let Some(window_item_rc) = window_inner.window_item_rc() {
+                        let window_item =
+                            window_item_rc.downcast::<i_slint_core::items::WindowItem>().unwrap();
+                        if let Brush::SolidColor(..) = window_item.as_pin_ref().background() {
+                            // The background was cleared to it.
+                        } else {
+                            // Draws the window background as gradient
+                            item_renderer.draw_rectangle(
+                                window_item.as_pin_ref(),
+                                &window_item_rc,
+                                i_slint_core::lengths::logical_size_from_api(
+                                    window.size().to_logical(window_inner.scale_factor()),
+                                ),
+                                &window_item.as_pin_ref().cached_rendering_data,
+                            );
+                        }
+                    }
+
+                    for (component, origin) in components {
+                        if let Some(component) = ItemTreeWeak::upgrade(component) {
+                            i_slint_core::item_rendering::render_component_items(
+                                &component,
+                                item_renderer,
+                                *origin,
+                                &window_adapter,
+                            );
+                        }
+                    }
+
+                    post_render(item_renderer);
+                };
+
+                let clear = |area: Option<partial::DeviceRect>| {
+                    let Some(clear_color) = clear_color else { return };
+                    let area = area.unwrap_or(partial::DeviceRect {
+                        x: 0,
+                        y: 0,
+                        width: surface_size.width,
+                        height: surface_size.height,
+                    });
+                    canvas.borrow_mut().clear_rect(
+                        area.x,
+                        area.y,
+                        area.width,
+                        area.height,
+                        clear_color,
+                    );
+                };
+
+                let notify_before_rendering = || -> Result<(), PlatformError> {
+                    let mut notifier = self.rendering_notifier.borrow_mut();
+                    let Some(notifier_fn) = notifier.as_mut() else { return Ok(()) };
+                    if self.rendering_notifier_may_draw.get() {
+                        let mut femtovg_canvas = canvas.borrow_mut();
+                        // For the BeforeRendering rendering notifier callback it's important that this happens *after* clearing
+                        // the back buffer, in order to allow the callback to provide its own rendering of the background.
+                        // femtovg's clear_rect() will merely schedule a clear call, so flush right away to make it immediate.
+                        let commands = femtovg_canvas.flush_to_output(surface.render_output());
+                        self.graphics_backend.submit_commands(commands);
+
+                        femtovg_canvas.set_size(surface_size.width, surface_size.height, scale);
+                        select_render_target(&mut femtovg_canvas, render_target);
+                    }
+                    self.with_graphics_api(|api| {
+                        notifier_fn.notify(RenderingState::BeforeRendering, &api)
+                    })
+                };
+
+                let metrics;
+                let mut passes: Vec<partial::DeviceRect> = Vec::new();
+
+                if let Some(partial_state) = partial_state {
+                    let mut partial_renderer = partial_state.create_partial_renderer(item_renderer);
+
+                    let geometry = (surface_size, window_inner.scale_factor());
+                    let same_geometry = self.last_frame_geometry.replace(Some(geometry))
+                        == Some(geometry);
+                    let can_repaint_part = same_geometry
+                        && rotation_angle_degrees == 0.
+                        && translation == (0., 0.)
+                        && !self.rendering_notifier_may_draw.get();
+                    let missed = can_repaint_part
+                        .then(|| self.damage_history.borrow().region_for_age(buffer_age))
+                        .flatten();
+
+                    let logical_window_size = i_slint_core::lengths::logical_size_from_api(
+                        window_size.to_logical(window_inner.scale_factor()),
+                    );
+                    let whole_window = LogicalRect::from_size(logical_window_size);
+                    let this_frame = partial_state.apply_dirty_region(
+                        &mut partial_renderer,
+                        components,
+                        logical_window_size,
+                        Some(missed.clone().unwrap_or_else(|| whole_window.into())),
+                    );
+
+                    let mut history = self.damage_history.borrow_mut();
+                    if missed.is_some() {
+                        let repaint = partial::device_rects(
+                            &partial_renderer.dirty_region,
+                            scale_factor,
+                            surface_size.width,
+                            surface_size.height,
+                        );
+                        passes = partial::plan_passes(&repaint);
+                        let changed = if self.partial_debug == partial::DebugMode::Outline {
+                            passes.clone()
+                        } else {
+                            partial::device_rects(
+                                &this_frame,
+                                scale_factor,
+                                surface_size.width,
+                                surface_size.height,
+                            )
+                        };
+                        damage = Some(
+                            changed
+                                .iter()
+                                .map(|r| DamageRect {
+                                    x: r.x as i32,
+                                    y: r.y as i32,
+                                    width: r.width as i32,
+                                    height: r.height as i32,
+                                })
+                                .collect(),
+                        );
+                        history.push(Some(this_frame));
+
+                        if self.partial_debug == partial::DebugMode::Log {
+                            let repainted: u64 = passes.iter().map(|r| r.area()).sum();
+                            i_slint_core::debug_log!(
+                                "FemtoVG: buffer age {buffer_age}, repainting {:.2}% in {} pass(es)",
+                                repainted as f64 * 100.
+                                    / (surface_size.width as f64 * surface_size.height as f64),
+                                passes.len()
+                            );
+                        }
                     } else {
-                        // Draws the window background as gradient
-                        item_renderer.draw_rectangle(
-                            window_item.as_pin_ref(),
-                            &window_item_rc,
-                            i_slint_core::lengths::logical_size_from_api(
-                                window.size().to_logical(window_inner.scale_factor()),
-                            ),
-                            &window_item.as_pin_ref().cached_rendering_data,
-                        );
+                        // A buffer of unknown age is repainted as a whole, but the frame
+                        // differs from the previous one only by what changed. After a resize or
+                        // a drawing notifier, nothing is known about the difference.
+                        history.push(can_repaint_part.then_some(this_frame));
+                        if self.partial_debug == partial::DebugMode::Log {
+                            i_slint_core::debug_log!(
+                                "FemtoVG: buffer age {buffer_age}, repainting all"
+                            );
+                        }
+                    }
+                    drop(history);
+                    history_pushed = true;
+
+                    if missed.is_some() {
+                        // Only a notifier that doesn't draw gets here, so it doesn't need to
+                        // come after the clearing.
+                        notify_before_rendering()?;
+                        for pass in &passes {
+                            // Each pass makes everything in its rectangle anew, and nothing
+                            // else, so where passes overlap the later one just repeats it.
+                            clear(Some(*pass));
+                            let area = pass.to_logical(scale_factor);
+                            partial_renderer.dirty_region = area.into();
+                            partial_renderer.save_state();
+                            partial_renderer.combine_clip(area, Default::default());
+                            render_scene(&mut partial_renderer);
+                            partial_renderer.restore_state();
+                        }
+                    } else {
+                        clear(None);
+                        notify_before_rendering()?;
+                        render_scene(&mut partial_renderer);
+                    }
+
+                    metrics = partial_renderer.actual_renderer.metrics();
+                    if let Some(collector) = &self.rendering_metrics_collector.borrow().as_ref() {
+                        collector.measure_frame_rendered(&mut partial_renderer, metrics);
+                        if collector.draws_overlay()
+                            || collector.refresh_mode()
+                                == i_slint_core::graphics::rendering_metrics_collector::RefreshMode::FullSpeed
+                        {
+                            partial_state.force_screen_refresh();
+                        }
+                    }
+                } else {
+                    let mut item_renderer = item_renderer;
+                    clear(None);
+                    notify_before_rendering()?;
+                    render_scene(&mut item_renderer);
+
+                    metrics = item_renderer.metrics();
+                    if let Some(collector) = &self.rendering_metrics_collector.borrow().as_ref() {
+                        collector.measure_frame_rendered(&mut item_renderer, metrics);
                     }
                 }
 
-                for (component, origin) in components {
-                    if let Some(component) = ItemTreeWeak::upgrade(component) {
-                        i_slint_core::item_rendering::render_component_items(
-                            &component,
-                            &mut item_renderer,
-                            *origin,
-                            &self.window_adapter()?,
-                        );
-                    }
-                }
-
-                post_render(&mut item_renderer);
-
-                if let Some(collector) = &self.rendering_metrics_collector.borrow().as_ref() {
-                    let metrics = item_renderer.metrics();
-                    collector.measure_frame_rendered(&mut item_renderer, metrics);
+                if self.partial_debug == partial::DebugMode::Outline && !passes.is_empty() {
+                    self.outline_passes(&mut canvas.borrow_mut(), &passes);
                 }
 
                 let commands = canvas.borrow_mut().flush_to_output(surface.render_output());
@@ -319,17 +520,59 @@ impl<B: GraphicsBackend> FemtoVGRenderer<B> {
                 // Delete any images and layer images (and their FBOs) before making the context not current anymore, to
                 // avoid GPU memory leaks.
                 self.texture_cache.borrow_mut().drain();
-                drop(item_renderer);
                 Ok(())
             })
             .unwrap_or(Ok(()))?;
+
+        if partial_state.is_some() && !history_pushed {
+            // Nothing was drawn, but the frame is presented all the same.
+            self.damage_history.borrow_mut().push(None);
+            self.last_frame_geometry.set(None);
+        }
 
         if let Some(callback) = self.rendering_notifier.borrow_mut().as_mut() {
             self.with_graphics_api(|api| callback.notify(RenderingState::AfterRendering, &api))?;
         }
 
-        self.graphics_backend.present_surface(surface)?;
+        match damage {
+            Some(mut damage) => {
+                if damage.is_empty() {
+                    // Nothing changed. No rectangles would mean all of the frame changed.
+                    damage.push(DamageRect { x: 0, y: 0, width: 1, height: 1 });
+                }
+                self.graphics_backend.present_surface_with_damage(surface, &damage)?;
+            }
+            None => self.graphics_backend.present_surface(surface)?,
+        }
+        self.frame_count.set(self.frame_count.get().wrapping_add(1));
         Ok(DrawOutcome::Success)
+    }
+
+    /// Outlines the repainted rectangles, in a colour that changes with every frame.
+    fn outline_passes(
+        &self,
+        canvas: &mut femtovg::Canvas<B::Renderer>,
+        passes: &[partial::DeviceRect],
+    ) {
+        const COLORS: [(u8, u8, u8); 6] =
+            [(255, 0, 0), (0, 200, 0), (0, 0, 255), (255, 160, 0), (200, 0, 200), (0, 180, 180)];
+        let (r, g, b) = COLORS[self.frame_count.get() as usize % COLORS.len()];
+        canvas.save();
+        canvas.reset();
+        let mut path = femtovg::Path::new();
+        for pass in passes {
+            path.rect(
+                pass.x as f32 + 1.,
+                pass.y as f32 + 1.,
+                (pass.width as f32 - 2.).max(0.),
+                (pass.height as f32 - 2.).max(0.),
+            );
+        }
+        canvas.stroke_path(
+            &path,
+            &femtovg::Paint::color(femtovg::Color::rgba(r, g, b, 200)).with_line_width(2.),
+        );
+        canvas.restore();
     }
 
     fn with_graphics_api(
@@ -349,6 +592,8 @@ impl<B: GraphicsBackend> FemtoVGRenderer<B> {
     pub(crate) fn reset_canvas(&self, canvas: CanvasRc<B::Renderer>) {
         *self.canvas.borrow_mut() = canvas.into();
         self.rendering_first_time.set(true);
+        // A new context comes with a new surface, whose buffers hold nothing yet.
+        self.damage_history.borrow_mut().reset();
     }
 }
 
@@ -363,19 +608,23 @@ impl<B: GraphicsBackend> RendererSealed for FemtoVGRenderer<B> {
         callback: Box<dyn i_slint_core::api::RenderingNotifier>,
     ) -> Result<(), i_slint_core::api::SetRenderingNotifierError> {
         let mut notifier = self.rendering_notifier.borrow_mut();
-        if notifier.replace(callback).is_some() {
-            Err(SetRenderingNotifierError::AlreadySet)
-        } else {
-            Ok(())
+        if notifier.is_some() {
+            return Err(SetRenderingNotifierError::AlreadySet);
         }
+        self.rendering_notifier_may_draw.set(callback.may_draw());
+        *notifier = Some(callback);
+        Ok(())
     }
 
     fn free_graphics_resources(
         &self,
         component: i_slint_core::item_tree::ItemTreeRef,
-        _items: &mut dyn Iterator<Item = Pin<i_slint_core::items::ItemRef<'_>>>,
+        items: &mut dyn Iterator<Item = Pin<i_slint_core::items::ItemRef<'_>>>,
     ) -> Result<(), i_slint_core::platform::PlatformError> {
         self.text_layout_cache.component_destroyed(component);
+        if let Some(partial_rendering_state) = &self.partial_rendering_state {
+            partial_rendering_state.free_graphics_resources(component, items);
+        }
         if !self.graphics_cache.is_empty() || !self.layer_cache.is_empty() {
             self.graphics_backend.with_graphics_api(|_| {
                 self.graphics_cache.component_destroyed(component);
@@ -388,6 +637,11 @@ impl<B: GraphicsBackend> RendererSealed for FemtoVGRenderer<B> {
     fn set_window_adapter(&self, window_adapter: &Rc<dyn WindowAdapter>) {
         *self.maybe_window_adapter.borrow_mut() = Some(Rc::downgrade(window_adapter));
         self.text_layout_cache.clear_all();
+        if let Some(partial_rendering_state) = &self.partial_rendering_state {
+            partial_rendering_state.clear_cache();
+        }
+        self.damage_history.borrow_mut().reset();
+        self.last_frame_geometry.set(None);
         self.graphics_backend
             .with_graphics_api(|_| {
                 self.graphics_cache.clear_all();
@@ -432,6 +686,12 @@ impl<B: GraphicsBackend> RendererSealed for FemtoVGRenderer<B> {
     fn supports_transformations(&self) -> bool {
         true
     }
+
+    fn mark_dirty_region(&self, region: DirtyRegion) {
+        if let Some(partial_rendering_state) = &self.partial_rendering_state {
+            partial_rendering_state.mark_dirty_region(region);
+        }
+    }
 }
 
 impl<B: GraphicsBackend> Drop for FemtoVGRenderer<B> {
@@ -473,19 +733,7 @@ impl<B: GraphicsBackend> FemtoVGRendererExt for FemtoVGRenderer<B> {
     /// Creates a new renderer in suspended state without OpenGL. Any attempts at rendering, etc. will produce an error,
     /// until [`Self::set_opengl_context()`] was called successfully.
     fn new_suspended() -> Self {
-        Self {
-            maybe_window_adapter: Default::default(),
-            rendering_notifier: Default::default(),
-            canvas: RefCell::new(None),
-            graphics_cache: Default::default(),
-            layer_cache: Default::default(),
-            texture_cache: Default::default(),
-            box_shadow_cache: Default::default(),
-            text_layout_cache: Default::default(),
-            rendering_metrics_collector: Default::default(),
-            rendering_first_time: Cell::new(true),
-            graphics_backend: B::new_suspended(),
-        }
+        Self::new_with_backend(B::new_suspended())
     }
 
     fn clear_graphics_context(&self) -> Result<(), i_slint_core::platform::PlatformError> {

@@ -63,6 +63,26 @@ pub unsafe trait OpenGLInterface {
     /// Returns the address of the OpenGL function specified by name, or a null pointer if the
     /// function does not exist.
     fn get_proc_address(&self, name: &std::ffi::CStr) -> *const std::ffi::c_void;
+
+    /// Returns the age of the back buffer that the next frame is drawn into: how many frames ago
+    /// its contents were presented (1 for the frame before), as EGL_EXT_buffer_age or
+    /// GLX_EXT_buffer_age report it, or 0 if they're undefined or unknown. With an age above 0
+    /// the renderer only repaints what changed since. Called with the context current, before
+    /// anything is drawn.
+    fn buffer_age(&self) -> u32 {
+        0
+    }
+
+    /// Like [`Self::swap_buffers`], also telling the windowing system which parts of the frame
+    /// changed since the previous one (EGL_KHR_swap_buffers_with_damage), in device pixels with
+    /// the origin at the top left. An empty `damage` means the whole frame.
+    fn swap_buffers_with_damage(
+        &self,
+        damage: &[crate::DamageRect],
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        let _ = damage;
+        self.swap_buffers()
+    }
 }
 
 #[cfg(all(target_arch = "wasm32", not(target_os = "emscripten")))]
@@ -288,6 +308,30 @@ impl GraphicsBackend for OpenGLBackend {
     }
 
     fn submit_commands(&self, _commands: <Self::Renderer as femtovg::Renderer>::CommandBuffer) {}
+
+    fn supports_buffer_age(&self) -> bool {
+        true
+    }
+
+    fn buffer_age(&self, surface: &GLWindowSurface) -> u32 {
+        match surface {
+            GLWindowSurface::Screen => self.opengl_context.borrow().buffer_age(),
+            GLWindowSurface::Snapshot(_) => 0,
+        }
+    }
+
+    fn present_surface_with_damage(
+        &self,
+        surface: GLWindowSurface,
+        damage: &[crate::DamageRect],
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        match surface {
+            GLWindowSurface::Screen => {
+                self.opengl_context.borrow().swap_buffers_with_damage(damage)
+            }
+            GLWindowSurface::Snapshot(_) => Ok(()),
+        }
+    }
 
     /// This function is called by the renderers when all OpenGL commands have been issued and
     /// the back buffer is reading for on-screen presentation. Typically implementations forward

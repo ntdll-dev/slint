@@ -55,6 +55,46 @@ unsafe impl i_slint_renderer_femtovg::opengl::OpenGLInterface for OpenGLContext 
     fn get_proc_address(&self, name: &std::ffi::CStr) -> *const std::ffi::c_void {
         self.context.display().get_proc_address(name)
     }
+
+    fn buffer_age(&self) -> u32 {
+        self.surface.buffer_age()
+    }
+
+    fn swap_buffers_with_damage(
+        &self,
+        damage: &[i_slint_renderer_femtovg::DamageRect],
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        // Only EGL takes damage (EGL_KHR/EXT_swap_buffers_with_damage, a plain swap without).
+        #[cfg(not(target_vendor = "apple"))]
+        if let (
+            glutin::surface::Surface::Egl(surface),
+            glutin::context::PossiblyCurrentContext::Egl(context),
+        ) = (&self.surface, &self.context)
+            && !damage.is_empty()
+            && let Some(height) = surface.height()
+        {
+            self.winit_window.pre_present_notify();
+            // EGL counts rows from the bottom.
+            let rects: Vec<glutin::surface::Rect> = damage
+                .iter()
+                .map(|r| {
+                    glutin::surface::Rect::new(
+                        r.x,
+                        height as i32 - r.y - r.height,
+                        r.width,
+                        r.height,
+                    )
+                })
+                .collect();
+            surface.swap_buffers_with_damage(context, &rects).map_err(
+                |glutin_error| -> PlatformError {
+                    format!("FemtoVG: Error swapping buffers: {glutin_error}").into()
+                },
+            )?;
+            return Ok(());
+        }
+        self.swap_buffers()
+    }
 }
 
 impl OpenGLContext {

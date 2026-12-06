@@ -81,6 +81,8 @@ struct State {
     scissor: LogicalRect,
     global_alpha: f32,
     current_render_target: femtovg::RenderTarget,
+    /// Item to target transform in logical pixels, for the partial renderer.
+    transform: i_slint_core::lengths::ItemTransform,
 }
 
 pub struct GLItemRenderer<'a, R: femtovg::Renderer + TextureImporter> {
@@ -269,6 +271,13 @@ impl<'a, R: femtovg::Renderer + TextureImporter> GLItemRenderer<'a, R> {
     pub fn metrics(&self) -> RenderingMetrics {
         self.metrics.clone()
     }
+}
+
+impl<R: femtovg::Renderer + TextureImporter> i_slint_core::item_rendering::ItemRendererFeatures
+    for GLItemRenderer<'_, R>
+{
+    const SUPPORTS_TRANSFORMATIONS: bool = true;
+    const SUPPORTS_BACKDROP_BLUR: bool = true;
 }
 
 impl<'a, R: femtovg::Renderer + TextureImporter> ItemRenderer for GLItemRenderer<'a, R> {
@@ -952,14 +961,22 @@ impl<'a, R: femtovg::Renderer + TextureImporter> ItemRenderer for GLItemRenderer
     fn translate(&mut self, distance: LogicalVector) {
         let physical_distance = distance * self.scale_factor;
         self.canvas.borrow_mut().translate(physical_distance.x, physical_distance.y);
-        let clip = &mut self.state.last_mut().unwrap().scissor;
+        let state = self.state.last_mut().unwrap();
+        state.transform = state.transform.pre_translate(distance.cast());
+        let clip = &mut state.scissor;
         *clip = clip.translate(-distance)
+    }
+
+    fn current_transform(&self) -> i_slint_core::lengths::ItemTransform {
+        self.state.last().unwrap().transform
     }
 
     fn rotate(&mut self, angle_in_degrees: f32) {
         let angle_in_radians = angle_in_degrees.to_radians();
         self.canvas.borrow_mut().rotate(angle_in_radians);
-        let clip = &mut self.state.last_mut().unwrap().scissor;
+        let state = self.state.last_mut().unwrap();
+        state.transform = state.transform.pre_rotate(euclid::Angle::degrees(angle_in_degrees));
+        let clip = &mut state.scissor;
         // Compute the bounding box of the rotated rectangle
         let (sin, cos) = (-angle_in_radians).sin_cos();
         let rotate_point = |p: LogicalPoint| (p.x * cos - p.y * sin, p.x * sin + p.y * cos);
@@ -984,7 +1001,9 @@ impl<'a, R: femtovg::Renderer + TextureImporter> ItemRenderer for GLItemRenderer
 
     fn scale(&mut self, x_factor: f32, y_factor: f32) {
         self.canvas.borrow_mut().scale(x_factor, y_factor);
-        let clip = &mut self.state.last_mut().unwrap().scissor;
+        let state = self.state.last_mut().unwrap();
+        state.transform = state.transform.pre_scale(x_factor, y_factor);
+        let clip = &mut state.scissor;
         clip.origin.x /= x_factor;
         clip.origin.y /= y_factor;
         clip.size.width /= x_factor;
@@ -1250,6 +1269,10 @@ impl<'a, R: femtovg::Renderer + TextureImporter> LayerRenderer<'a> for GLItemRen
             scissor: bounding_rect,
             global_alpha: 1.,
             current_render_target: render_target,
+            transform: i_slint_core::lengths::ItemTransform::translation(
+                -bounding_rect.origin.x,
+                -bounding_rect.origin.y,
+            ),
         };
 
         {
@@ -1314,6 +1337,7 @@ impl<'a, R: femtovg::Renderer + TextureImporter> GLItemRenderer<'a, R> {
                 ),
                 global_alpha: 1.,
                 current_render_target: render_target,
+                transform: i_slint_core::lengths::ItemTransform::identity(),
             }],
             metrics: RenderingMetrics { layers_created: Some(0), ..Default::default() },
         }
