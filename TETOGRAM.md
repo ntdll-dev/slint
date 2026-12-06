@@ -42,3 +42,4 @@ This is a fork of [Slint](https://github.com/slint-ui/slint) used by
 - `feat(core): StyledText line-height (one height for every line, as Telegram Desktop lays text out)`
 - `feat(core): StyledText inline code size, color and background (code-font-size, code-color, code-capsule, code-background)`
 - `feat(software): hinted glyph outlines like FemtoVG and FreeType hintslight; text metrics bench`
+- `feat(winit): port the winit backend to winit 0.31 with native drag and drop (upstream feature/winit-0.31)`
