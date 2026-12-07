@@ -1,0 +1,138 @@
+// Copyright © Tetogram contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
+// Tetogram: `hovered-url` of a `StyledText` is the address of the link under the mouse, the
+// string `link-clicked` gets: set by a move or by a press of any button over the link (a right
+// click without a move before it), empty over the rest of the text and once the mouse leaves.
+// With and without `selectable`.
+
+import "../../../demos/printerdemo/ui/fonts/Inter-24pt-Regular.ttf";
+
+export component TestCase inherits Window {
+    width: 400px;
+    height: 200px;
+
+    plain := StyledText {
+        x: 0;
+        y: 0;
+        width: 400px;
+        height: 100px;
+        default-font-family: "Inter 24pt";
+        default-font-size: 20px;
+        text: @markdown("plain [link](https://slint.dev)");
+    }
+
+    selectable := StyledText {
+        x: 0;
+        y: 100px;
+        width: 400px;
+        height: 100px;
+        default-font-family: "Inter 24pt";
+        default-font-size: 20px;
+        text: @markdown("plain [link](https://slint.dev)");
+        selectable: true;
+    }
+
+    out property <string> plain-url: plain.hovered-url;
+    out property <string> selectable-url: selectable.hovered-url;
+    // The size of the text, to point at its first word and at its link at the end.
+    out property <length> text-height: plain.preferred-height;
+    out property <length> text-width: plain.preferred-width;
+}
+
+/*
+```rust
+use slint::{platform::PointerEventButton, platform::WindowEvent, LogicalPosition};
+
+let instance = TestCase::new().unwrap();
+let height = instance.get_text_height();
+let width = instance.get_text_width();
+assert!(height > 10.0 && width > 70.0, "{width}x{height}");
+
+let move_to = |x: f32, y: f32| {
+    instance.window().dispatch_event(WindowEvent::PointerMoved { position: LogicalPosition::new(x, y) });
+};
+let right_press = |x: f32, y: f32| {
+    let position = LogicalPosition::new(x, y);
+    instance.window().dispatch_event(WindowEvent::PointerPressed { position, button: PointerEventButton::Right });
+    instance.window().dispatch_event(WindowEvent::PointerReleased { position, button: PointerEventButton::Right });
+};
+
+for top in [0.0f32, 100.0] {
+    let url = || if top == 0.0 { instance.get_plain_url() } else { instance.get_selectable_url() };
+    let link = (width - 10.0, top + height / 2.0);
+    let word = (10.0, top + height / 2.0);
+    assert_eq!(url(), "");
+
+    // Over the link, then over the first word.
+    move_to(link.0, link.1);
+    assert_eq!(url(), "https://slint.dev", "top {top}");
+    move_to(word.0, word.1);
+    assert_eq!(url(), "", "top {top}");
+
+    // The mouse leaves the window.
+    move_to(link.0, link.1);
+    assert_eq!(url(), "https://slint.dev", "top {top}");
+    instance.window().dispatch_event(WindowEvent::PointerExited);
+    assert_eq!(url(), "", "top {top}");
+
+    // A right click over the link without a move before it.
+    right_press(link.0, link.1);
+    assert_eq!(url(), "https://slint.dev", "top {top}");
+    instance.window().dispatch_event(WindowEvent::PointerExited);
+    assert_eq!(url(), "", "top {top}");
+
+    // From the link to the other text: this one is left.
+    move_to(link.0, link.1);
+    assert_eq!(url(), "https://slint.dev", "top {top}");
+    move_to(10.0, 150.0 - top);
+    assert_eq!(url(), "", "top {top}");
+    instance.window().dispatch_event(WindowEvent::PointerExited);
+}
+```
+
+```cpp
+auto handle = TestCase::create();
+const TestCase &instance = *handle;
+float height = instance.get_text_height();
+float width = instance.get_text_width();
+assert(height > 10. && width > 70.);
+
+auto move_to = [&](float x, float y) {
+    instance.window().dispatch_pointer_move_event(slint::LogicalPosition({ x, y }));
+};
+auto right_press = [&](float x, float y) {
+    slint::LogicalPosition position({ x, y });
+    instance.window().dispatch_pointer_press_event(position, slint::PointerEventButton::Right);
+    instance.window().dispatch_pointer_release_event(position, slint::PointerEventButton::Right);
+};
+
+for (int i = 0; i < 2; ++i) {
+    float top = i * 100.;
+    auto url = [&] { return i == 0 ? instance.get_plain_url() : instance.get_selectable_url(); };
+    float link_x = width - 10., y = top + height / 2.;
+    assert_eq(url(), "");
+
+    move_to(link_x, y);
+    assert_eq(url(), "https://slint.dev");
+    move_to(10., y);
+    assert_eq(url(), "");
+
+    move_to(link_x, y);
+    assert_eq(url(), "https://slint.dev");
+    instance.window().dispatch_pointer_exit_event();
+    assert_eq(url(), "");
+
+    right_press(link_x, y);
+    assert_eq(url(), "https://slint.dev");
+    instance.window().dispatch_pointer_exit_event();
+    assert_eq(url(), "");
+
+    move_to(link_x, y);
+    assert_eq(url(), "https://slint.dev");
+    move_to(10., 150. - top);
+    assert_eq(url(), "");
+    instance.window().dispatch_pointer_exit_event();
+}
+```
+*/

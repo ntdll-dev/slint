@@ -276,6 +276,9 @@ pub struct StyledTextItem {
     cursor_position_byte_offset: Property<i32>,
     /// Tetogram: the link under the mouse, drawn underlined. Not in the `.slint` interface.
     hovered_link: Property<Option<crate::item_rendering::HoveredLink>>,
+    /// Tetogram: `hovered-url`, the address of the link under the mouse (what `link-clicked`
+    /// would get), empty elsewhere.
+    pub hovered_url: Property<SharedString>,
     pub cached_rendering_data: CachedRenderingData,
     /// The unit of the mouse selection under way, if any.
     #[cfg_attr(not(feature = "shared-parley"), allow(dead_code))]
@@ -388,11 +391,13 @@ impl Item for StyledTextItem {
                 renderer.text_layout_cache(),
             )
         };
-        // Tetogram: the link under the mouse is drawn underlined.
+        // Tetogram: the link under the mouse is drawn underlined, and its address is in
+        // `hovered-url`. A press updates them too, so that a right click without a move before
+        // it sees the link.
         #[cfg(feature = "shared-parley")]
         match event {
-            MouseEvent::Moved { position, .. } => {
-                self.hovered_link.set(crate::textlayout::sharedparley::hovered_link_under_cursor(
+            MouseEvent::Moved { position, .. } | MouseEvent::Pressed { position, .. } => {
+                let (link, url) = crate::textlayout::sharedparley::hovered_link_under_cursor(
                     scale_factor,
                     self,
                     self_rc,
@@ -400,9 +405,15 @@ impl Item for StyledTextItem {
                     *position * scale_factor,
                     window_adapter.window(),
                     renderer.text_layout_cache(),
-                ));
+                )
+                .unzip();
+                self.hovered_link.set(link);
+                self.hovered_url.set(url.map(SharedString::from).unwrap_or_default());
             }
-            MouseEvent::Exit => self.hovered_link.set(None),
+            MouseEvent::Exit => {
+                self.hovered_link.set(None);
+                self.hovered_url.set(SharedString::default());
+            }
             _ => {}
         }
         #[cfg(feature = "shared-parley")]

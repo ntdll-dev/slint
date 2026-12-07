@@ -1341,6 +1341,11 @@ fn build(l: &mut Loader) {
         @shadowable out property <bool> has-selection { BuiltinFunction.StyledTextHasSelection }
         /// A callback that's invoked when a link in the text is clicked. The parameter contains the clicked link as a string.
         callback link-clicked(link: string);
+        /// Tetogram: the address of the link under the mouse, the string `link-clicked` would get
+        /// for a click there. Empty when the mouse isn't over a link or has left the element.
+        /// It follows the mouse moves and presses of any button, so a right click without a move
+        /// before it sees the link.
+        out property <string> hovered-url;
 
         /// Selects the text between two UTF-8 byte offsets.
         /// `anchor` is the end of the selection that stays put and `focus` the end the cursor moves to,

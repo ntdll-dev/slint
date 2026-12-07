@@ -428,7 +428,7 @@ fn draw_selection_background<'a, R: GlyphRenderer>(
     Some(SelectionRendering { spans, foreground })
 }
 
-/// Tetogram: the link under `cursor`, to draw it underlined while hovered.
+/// Tetogram: the link under `cursor`, to draw it underlined while hovered, and its address.
 #[cfg(feature = "std")]
 pub fn hovered_link_under_cursor(
     scale_factor: ScaleFactor,
@@ -438,7 +438,7 @@ pub fn hovered_link_under_cursor(
     cursor: PhysicalPoint,
     window: &crate::api::Window,
     cache: Option<&TextLayoutCache>,
-) -> Option<crate::item_rendering::HoveredLink> {
+) -> Option<(crate::item_rendering::HoveredLink, std::string::String)> {
     with_render_text_layout(scale_factor, text, Some(item_rc), size, window, cache, |layout| {
         let paragraph = layout.paragraph_by_y(cursor.y_length())?;
         let index = layout.paragraphs.iter().position(|p| core::ptr::eq(p, paragraph))?;
@@ -447,9 +447,11 @@ pub fn hovered_link_under_cursor(
             .links
             .iter()
             .find(|(range, _)| link_contains(paragraph, paragraph_y, range, cursor))
-            .map(|(range, _)| crate::item_rendering::HoveredLink {
-                paragraph: index,
-                range: range.clone(),
+            .map(|(range, link)| {
+                (
+                    crate::item_rendering::HoveredLink { paragraph: index, range: range.clone() },
+                    link.clone(),
+                )
             })
     })
     .flatten()
