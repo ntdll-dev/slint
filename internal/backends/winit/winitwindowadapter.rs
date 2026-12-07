@@ -64,6 +64,28 @@ fn winit_touch_phase(phase: winit::event::TouchPhase) -> corelib::input::TouchPh
     }
 }
 
+/// Telegram Desktop's `kMagicScrollMultiplier`: touchpad (pixel) scroll deltas on Wayland are
+/// this many times the X11 ones for the same finger travel, so they are scaled up to scroll as far.
+const WAYLAND_PIXEL_SCROLL_MULTIPLIER: f32 = 2.5;
+
+/// How much a wheel `delta` scrolls, in logical pixels: 60 per line (a mouse wheel step), the
+/// pixels of a touchpad as they are, times [`WAYLAND_PIXEL_SCROLL_MULTIPLIER`] on Wayland.
+fn wheel_delta(
+    delta: &winit::event::MouseScrollDelta,
+    scale_factor: f64,
+    is_wayland: bool,
+) -> Option<(f32, f32)> {
+    match delta {
+        winit::event::MouseScrollDelta::LineDelta(lx, ly) => Some((lx * 60., ly * 60.)),
+        winit::event::MouseScrollDelta::PixelDelta(d) => {
+            let d: winit::dpi::LogicalPosition<f32> = d.to_logical(scale_factor);
+            let multiplier = if is_wayland { WAYLAND_PIXEL_SCROLL_MULTIPLIER } else { 1. };
+            Some((d.x * multiplier, d.y * multiplier))
+        }
+        _ => None,
+    }
+}
+
 pub(crate) fn position_to_winit(pos: &corelib::api::WindowPosition) -> winit::dpi::Position {
     match pos {
         corelib::api::WindowPosition::Logical(pos) => {
@@ -1711,13 +1733,12 @@ impl WinitWindowAdapter {
                 }
             }
             WinitWindowEvent::MouseWheel { delta, phase, .. } => {
-                let (delta_x, delta_y) = match delta {
-                    winit::event::MouseScrollDelta::LineDelta(lx, ly) => (lx * 60., ly * 60.),
-                    winit::event::MouseScrollDelta::PixelDelta(d) => {
-                        let d = d.to_logical(runtime_window.scale_factor() as f64);
-                        (d.x, d.y)
-                    }
-                    _ => return Ok(()),
+                let Some((delta_x, delta_y)) = wheel_delta(
+                    delta,
+                    runtime_window.scale_factor() as f64,
+                    self.shared_backend_data.is_wayland,
+                ) else {
+                    return Ok(());
                 };
                 let phase = winit_touch_phase(*phase);
                 self.dispatch_internal_event(BackendMouseEvent::Wheel {
@@ -2935,4 +2956,28 @@ fn canvas_has_explicit_size_set(canvas: &web_sys::HtmlCanvasElement) -> bool {
 
     computed_style.get_property_value("width").ok().as_deref() != Some("auto")
         || computed_style.get_property_value("height").ok().as_deref() != Some("auto")
+}
+
+#[cfg(test)]
+mod wheel_tests {
+    use super::wheel_delta;
+    use winit::dpi::PhysicalPosition;
+    use winit::event::MouseScrollDelta;
+
+    #[test]
+    fn a_wheel_line_is_60_pixels_on_every_platform() {
+        for is_wayland in [false, true] {
+            assert_eq!(
+                wheel_delta(&MouseScrollDelta::LineDelta(0., -1.), 2., is_wayland),
+                Some((0., -60.))
+            );
+        }
+    }
+
+    #[test]
+    fn touchpad_pixels_are_2_5_times_on_wayland_only() {
+        let delta = MouseScrollDelta::PixelDelta(PhysicalPosition::new(4., -20.));
+        assert_eq!(wheel_delta(&delta, 2., false), Some((2., -10.)));
+        assert_eq!(wheel_delta(&delta, 2., true), Some((5., -25.)));
+    }
 }
