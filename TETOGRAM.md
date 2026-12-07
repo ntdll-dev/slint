@@ -47,6 +47,8 @@ This is a fork of [Slint](https://github.com/slint-ui/slint) used by
 - `docs: winit 0.31 notes in TETOGRAM.md (AccessKit disabled, native popups on a side branch, what Wayland needs checked)`
 - `fix(core): StyledText without a selection lets mouse events away from links through, as Text does`
 - `fix(core): AnchoredListView rows above the anchor removed or inserted renumber the visible rows at once (first/last-visible-row and visible-range-changed before the layout moves content-y)`
+- `feat(core): Flickable wheel and touchpad scrolling as Telegram Desktop (a wheel step moves at once, Ctrl/Shift with the wheel scroll by pages, a touchpad fling decays as v0·e^(−4t) from the last 150 ms of the gesture)`
+- `feat(winit): touchpad scroll deltas ×2.5 on Wayland, as Telegram Desktop's kMagicScrollMultiplier`
 
 ## winit 0.31
 

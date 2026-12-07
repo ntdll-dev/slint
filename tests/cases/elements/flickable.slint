@@ -432,7 +432,7 @@ if !cfg!(target_os = "macos") {
 
 ```rust
 // Test 2b
-// Standalone wheel move events animate without a synthetic settle callback
+// Standalone wheel move events (no phase, a mouse wheel) move at once, as Telegram Desktop does
 use slint::platform::WindowEvent;
 use slint_testing::{LogicalPoint, BackendMouseEvent, TouchPhase};
 use slint_testing::AutoBool;
@@ -450,18 +450,12 @@ window.dispatch_event(WindowEvent::internal(BackendMouseEvent::Wheel {
     delta_y: -50.,
     phase: TouchPhase::Moved,
 }));
-assert_eq!(instance.get_offset_x(), 0.);
-assert_eq!(instance.get_offset_y(), 0.);
-assert_eq!(instance.get_flicked(), 0);
-slint_testing::mock_elapsed_time(50);
-assert!(instance.get_offset_x() > 0.);
-assert!(instance.get_offset_y() > 0.);
-assert!(instance.get_offset_x() < 30.);
-assert!(instance.get_offset_y() < 50.);
+assert_eq!(instance.get_offset_x(), 30.);
+assert_eq!(instance.get_offset_y(), 50.);
+assert_eq!(instance.get_flicked(), -3000050);
 slint_testing::mock_elapsed_time(500);
-assert!((instance.get_offset_x() - 30.).abs() < 0.01, "Expected ~30, Received: {}", instance.get_offset_x());
-assert!((instance.get_offset_y() - 50.).abs() < 0.01, "Expected ~50, Received: {}", instance.get_offset_y());
-assert_eq!(instance.get_flicked(), 0);
+assert_eq!(instance.get_offset_x(), 30.);
+assert_eq!(instance.get_offset_y(), 50.);
 ```
 
 ```rust

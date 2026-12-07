@@ -12,6 +12,7 @@ use super::{
 };
 use crate::animations::Instant;
 use crate::animations::simulations::ease_in_out_sine::EaseInOutSine;
+use crate::animations::simulations::kinetic::{self, KineticFling};
 use crate::animations::simulations::rubber_band;
 use crate::animations::simulations::spring::SpringPhysicalParameters;
 use crate::animations::simulations::spring_flick::SpringFlick;
@@ -63,10 +64,9 @@ mod animation;
 mod velocity_tracker;
 use animation::{FlickAnimation, FlickAnimationParameter};
 
-/// Fixed-duration animation used for wheel scrolling, where we don't have enough phase
-/// information to derive a fling velocity.
-/// The unit is: millisecond
-const WHEEL_SCROLL_DURATION: Duration = Duration::from_millis(180);
+/// Ctrl or Shift with the wheel scrolls `delta * max(viewport, PAGE_WHEEL_BASE) / PAGE_WHEEL_BASE`,
+/// as Telegram Desktop's `ElasticScroll::handleWheelEvent`: half a page per 60 px wheel step.
+const PAGE_WHEEL_BASE: f32 = 120.;
 #[cfg(not(any(target_os = "ios", target_os = "linux", target_os = "none", target_os = "macos")))]
 const VELOCITY_TRACKER_SAMPLES: usize = 20;
 /// How long a pause between two tracked move samples is still considered part of the same
@@ -556,6 +556,13 @@ struct FlickableDataInner {
 
     retained_velocity: Velocity,
 
+    /// The deltas of the running touchpad gesture (wheel events with phases) and when they came,
+    /// for the release velocity of its fling (see [`kinetic::release_velocity`]).
+    wheel_gesture: alloc::vec::Vec<(Instant, [f32; 2])>,
+    /// Where the pointer was when the running touchpad fling started: moving it away stops the
+    /// fling, as Telegram Desktop's `KineticScroller` does.
+    wheel_fling_position: Option<LogicalPoint>,
+
     pending_flicked: bool,
 }
 
@@ -653,6 +660,16 @@ impl FlickableDataInner {
         self.velocity_rb.push(event_time, delta);
     }
 
+    /// Remembers a delta of a touchpad gesture, dropping those too old to count for the
+    /// release velocity, as `KineticScroller::drag`.
+    fn track_wheel_gesture(&mut self, event_time: Instant, delta: LogicalVector) {
+        if delta == LogicalVector::default() {
+            return;
+        }
+        self.wheel_gesture.retain(|(time, _)| *time + kinetic::VELOCITY_WINDOW >= event_time);
+        self.wheel_gesture.push((event_time, [delta.x as f32, delta.y as f32]));
+    }
+
     /// Execute a scroll move
     fn scroll_move(
         &mut self,
@@ -705,25 +722,9 @@ impl FlickableDataInner {
             return InputEventResult::EventIgnored;
         }
 
-        if self.capture_events.is_none()
-            && matches!(phase, TouchPhase::Moved)
-            && let Some(RunningSimulation {
-                x_simulation,
-                y_simulation,
-                source: SimulationSource::InputEvent,
-                ..
-            }) = &self.running_animation
-        {
-            // If the animation is not finished, we add the remaining animations delta.
-            let now = crate::animations::current_tick();
-
-            if let Some(x_simulation) = x_simulation {
-                delta.x += x_simulation.borrow().remaining_distance(now) as Coord;
-            }
-            if let Some(y_simulation) = y_simulation {
-                delta.y += y_simulation.borrow().remaining_distance(now) as Coord;
-            }
-        }
+        // Every wheel event but the end of a gesture stops a running fling where it is (below),
+        // as in Telegram Desktop's `KineticScroller`; the end of a gesture may start a new one.
+        self.wheel_fling_position = None;
 
         if phase != TouchPhase::Ended {
             if phase == TouchPhase::Started {
@@ -744,6 +745,7 @@ impl FlickableDataInner {
             }
             TouchPhase::Started => {
                 self.velocity_rb = VelocityTracker::default();
+                self.wheel_gesture.clear();
                 self.capture_events = Some(CaptureEvents::WheelStart);
                 self.last_scroll_event = Some((crate::animations::current_tick(), position));
             }
@@ -757,13 +759,17 @@ impl FlickableDataInner {
                         delta.y = Self::subtract_distance_threshold(delta.y);
                     }
 
-                    self.track_delta(crate::animations::current_tick(), delta);
+                    let now = crate::animations::current_tick();
+                    self.track_delta(now, delta);
+                    self.track_wheel_gesture(now, delta);
                     // Touchpad case with different phases
                     flicked =
                         self.scroll_move(flick, flick_rc, position, delta, &content_x, &content_y);
                     self.capture_events = Some(CaptureEvents::WheelMove);
-                } else if Flickable::reduced_motion(flick_rc) {
-                    // Mousewheel case with no phase, and the user asked for less motion
+                } else {
+                    // Mousewheel case with no phase (and every wheel on X11, where winit sends no
+                    // phases): the content moves at once, within the limits, as Telegram
+                    // Desktop's `ElasticScroll::tryScrollTo` for a wheel event without a phase.
                     let current_pos = LogicalPoint::from_lengths(content_x.get(), content_y.get());
                     let target = self.scroll_to(
                         flick,
@@ -773,39 +779,13 @@ impl FlickableDataInner {
                     );
                     flicked = target != current_pos.to_vector();
                     self.last_scroll_event = Some((crate::animations::current_tick(), position));
-                } else {
-                    // Mousewheel case with no phase
-                    // Add a short animation that covers the delta for smooth scrolling
-                    //
-                    // Note that this animation must support the content_x/_y and width/height
-                    // changing, as e.g. the ListView might resize the content if it gets a new size
-                    // estimate.
-                    //
-                    // At the time of writing, in practice this means we must use a physics animation.
-                    let geo = Flickable::geometry_without_virtual_keyboard(flick_rc);
-                    let x_simulation =
-                        Self::wheel_simulation(flick, flick_rc, Dimension::X, delta.x, &geo);
-                    let y_simulation =
-                        Self::wheel_simulation(flick, flick_rc, Dimension::Y, delta.y, &geo);
-
-                    if delta.x != 0 as Coord || delta.y != 0 as Coord {
-                        self.pending_flicked = true;
-                    }
-
-                    self.running_animation = Some(RunningSimulation {
-                        x_simulation,
-                        y_simulation,
-                        weak: flick_rc.downgrade(),
-                        source: SimulationSource::InputEvent,
-                    });
-                    self.last_scroll_event = Some((crate::animations::current_tick(), position));
                 }
             }
             TouchPhase::Ended => {
                 let moved =
                     self.capture_events.is_some_and(|capture| capture == CaptureEvents::WheelMove);
                 if moved {
-                    self.animate(flick, flick_rc, crate::animations::current_tick());
+                    self.wheel_fling(flick, flick_rc, position, crate::animations::current_tick());
                 }
                 self.capture_events = None;
                 if !moved {
@@ -958,35 +938,66 @@ impl FlickableDataInner {
         Self::move_within_limits(Some(self), flick_rc, !inside_bounds_x, !inside_bounds_y, &geo);
     }
 
-    /// Starts the animation for one axis of a wheel tick that has no phase.
-    fn wheel_simulation(
+    /// Starts the fling after a touchpad gesture (wheel events with phases) that ended at
+    /// `release_time` with the pointer at `position`, on the curve of Telegram Desktop's
+    /// `KineticScroller` (see [`kinetic`]). With reduced motion, a bouncing axis, carried
+    /// momentum or the content past a limit the gesture ends as a drag does ([`Self::animate`]).
+    fn wheel_fling(
+        &mut self,
         flick: Pin<&Flickable>,
         flick_rc: &ItemRc,
-        dimension: Dimension,
-        delta: Coord,
-        geo: &LogicalRect,
-    ) -> Option<Rc<RefCell<dyn PositionSimulation>>> {
-        if delta == Coord::default() {
-            return None;
+        position: LogicalPoint,
+        release_time: Instant,
+    ) {
+        let samples = core::mem::take(&mut self.wheel_gesture);
+        let geo = Flickable::geometry_without_virtual_keyboard(flick_rc);
+        let (inside_bounds_x, inside_bounds_y) = inside_bounds(
+            flick,
+            LogicalPoint::new(flick.content_x().get(), flick.content_y().get()),
+            &geo,
+        );
+        let bounces = FlickAnimation::use_bounce(effective_bounce(flick, &geo, Dimension::X))
+            || FlickAnimation::use_bounce(effective_bounce(flick, &geo, Dimension::Y));
+        // UIKit's physics: a fling adds the momentum of the one before.
+        let carries_momentum = match flick.carry_momentum() {
+            AutoBool::Auto => cfg!(target_os = "ios"),
+            AutoBool::On => true,
+            AutoBool::Off => false,
+        };
+        if Flickable::reduced_motion(flick_rc)
+            || bounces
+            || carries_momentum
+            || !inside_bounds_x
+            || !inside_bounds_y
+        {
+            self.animate(flick, flick_rc, release_time);
+            return;
         }
-        let content = flick.content(dimension);
-        let limit = Self::flick_limits(flick_rc, delta as f32, dimension);
-        let past_limit = (content.get().0 as f32 - limit.as_ref().get()) * delta as f32 > 0.;
-        if past_limit {
-            return Some(Self::spring_back(flick, flick_rc, dimension, geo, 0.));
+        let velocity = kinetic::release_velocity(&samples, release_time);
+        if !kinetic::throws(velocity) {
+            return;
         }
-        Some(Self::set_simulation(
-            &content,
-            FlickAnimation::create_animation(
-                FlickAnimationParameter::Distance {
-                    delta: delta as f32,
-                    duration: WHEEL_SCROLL_DURATION,
-                },
-                effective_bounce(flick, geo, dimension),
-                content.get().0 as f32,
-                limit,
-            ),
-        ))
+        let stop_velocity = velocity[0].abs().max(velocity[1].abs());
+        let simulation = |dimension: Dimension,
+                          velocity: f32|
+         -> Option<Rc<RefCell<dyn PositionSimulation>>> {
+            if velocity == 0. {
+                return None;
+            }
+            let content = flick.content(dimension);
+            let limit = Self::flick_limits(flick_rc, velocity, dimension);
+            Some(Self::set_simulation(&content, KineticFling::new(limit, velocity, stop_velocity)))
+        };
+        let x_simulation = simulation(Dimension::X, velocity[0]);
+        let y_simulation = simulation(Dimension::Y, velocity[1]);
+        self.pending_flicked = true;
+        self.wheel_fling_position = Some(position);
+        self.running_animation = Some(RunningSimulation {
+            weak: flick_rc.downgrade(),
+            x_simulation,
+            y_simulation,
+            source: SimulationSource::InputEvent,
+        });
     }
 
     /// Springs the content back to the limit it is beyond.
@@ -1137,6 +1148,34 @@ impl FlickableDataInner {
         }
     }
 
+    /// Stops a touchpad fling still running where it is: the pointer moved away, as with
+    /// Telegram Desktop's `KineticScroller`.
+    fn stop_wheel_fling(&mut self, flick: Pin<&Flickable>) {
+        self.wheel_fling_position = None;
+        let now = crate::animations::current_tick();
+        let Some(running) = self
+            .running_animation
+            .as_ref()
+            .filter(|sim| sim.source == SimulationSource::InputEvent)
+        else {
+            return;
+        };
+        let moving = |simulation: &Option<Rc<RefCell<dyn PositionSimulation>>>| {
+            simulation.as_ref().is_some_and(|sim| sim.borrow().remaining_velocity(now) != 0.)
+        };
+        let (moving_x, moving_y) = (moving(&running.x_simulation), moving(&running.y_simulation));
+        if !moving_x && !moving_y {
+            return;
+        }
+        if moving_x {
+            flick.content(Dimension::X).remove_binding();
+        }
+        if moving_y {
+            flick.content(Dimension::Y).remove_binding();
+        }
+        self.running_animation = None;
+    }
+
     #[must_use]
     fn set_simulation<S: Simulation + PositionSimulation + 'static>(
         content: &Pin<&Property<LogicalLength>>,
@@ -1229,18 +1268,21 @@ pub struct FlickableData {
 impl FlickableData {
     fn scroll_delta(
         window_adapter: &Rc<dyn WindowAdapter>,
+        flick: Pin<&Flickable>,
+        flick_rc: &ItemRc,
         delta_x: Coord,
         delta_y: Coord,
     ) -> LogicalVector {
-        if window_adapter.window().0.context().modifiers().get().shift()
-            && !cfg!(target_os = "macos")
-        {
-            // Shift invert coordinate for the purpose of scrolling.
-            // But not on macOs because there the OS already take care of the change
-            LogicalVector::new(delta_y, delta_x)
-        } else {
-            LogicalVector::new(delta_x, delta_y)
-        }
+        let modifiers = window_adapter.window().0.context().modifiers().get();
+        let geo = Flickable::geometry_without_virtual_keyboard(flick_rc);
+        let horizontal = flick.content_width() > geo.width_length();
+        wheel_delta(
+            LogicalVector::new(delta_x, delta_y),
+            geo.size,
+            horizontal,
+            modifiers.shift(),
+            modifiers.control(),
+        )
     }
 
     fn handle_mouse_filter(
@@ -1287,6 +1329,9 @@ impl FlickableData {
                 }
             }
             MouseEvent::Moved { position, .. } => {
+                if inner.wheel_fling_position.is_some_and(|start| start != *position) {
+                    inner.stop_wheel_fling(flick);
+                }
                 let do_intercept = inner.capture_events.is_some()
                     || inner.pressed_mouse_state.is_some_and(
                         |(pressed_time, pressed_mouse_position)| {
@@ -1310,7 +1355,8 @@ impl FlickableData {
                         // Qt sends the Cancelled Phase
                         // If we recently handled a wheel event, intercept it to prevent children from grabbing
                         // the scroll event
-                        let delta = Self::scroll_delta(window_adapter, *delta_x, *delta_y);
+                        let delta =
+                            Self::scroll_delta(window_adapter, flick, flick_rc, *delta_x, *delta_y);
                         if FlickableDataInner::is_allowed_scroll_direction(flick, delta, flick_rc)
                             && inner.should_capture_scroll(SCROLL_FILTER_DURATION, *position)
                         {
@@ -1327,7 +1373,13 @@ impl FlickableData {
                         } else {
                             // If we recently handled a wheel event, intercept it to prevent children from grabbing
                             // the scroll event
-                            let delta = Self::scroll_delta(window_adapter, *delta_x, *delta_y);
+                            let delta = Self::scroll_delta(
+                                window_adapter,
+                                flick,
+                                flick_rc,
+                                *delta_x,
+                                *delta_y,
+                            );
                             if !FlickableDataInner::is_allowed_scroll_direction(
                                 flick, delta, flick_rc,
                             ) {
@@ -1504,7 +1556,7 @@ impl FlickableData {
                 }
             }
             MouseEvent::Wheel { delta_x, delta_y, position, phase } => {
-                let delta = Self::scroll_delta(window_adapter, *delta_x, *delta_y);
+                let delta = Self::scroll_delta(window_adapter, flick, flick_rc, *delta_x, *delta_y);
                 inner.process_wheel_event(flick, delta, *position, *phase, flick_rc)
             }
             MouseEvent::PinchGesture { .. } | MouseEvent::RotationGesture { .. } => {
@@ -1518,6 +1570,32 @@ impl FlickableData {
             (Flickable::FIELD_OFFSETS.flicked()).apply_pin(flick).call(&());
         }
         result
+    }
+}
+
+/// The scroll of a wheel event with `delta` over a Flickable of `viewport` size, which can scroll
+/// horizontally if `horizontal`.
+///
+/// Shift turns the wheel sideways in a Flickable that scrolls horizontally (but not on macOS,
+/// where the OS already does it). Otherwise Ctrl or Shift scroll by pages, as Telegram Desktop's
+/// `ElasticScroll::handleWheelEvent`: each axis times `max(viewport, 120) / 120`.
+fn wheel_delta(
+    delta: LogicalVector,
+    viewport: LogicalSize,
+    horizontal: bool,
+    shift: bool,
+    control: bool,
+) -> LogicalVector {
+    let sideways = shift && horizontal && !cfg!(target_os = "macos");
+    if sideways {
+        LogicalVector::new(delta.y, delta.x)
+    } else if shift || control {
+        let page = |delta: Coord, viewport: Coord| -> Coord {
+            (delta as f32 * (viewport as f32).max(PAGE_WHEEL_BASE) / PAGE_WHEEL_BASE) as Coord
+        };
+        LogicalVector::new(page(delta.x, viewport.width), page(delta.y, viewport.height))
+    } else {
+        delta
     }
 }
 
@@ -1708,5 +1786,51 @@ mod velocity_history_tests {
             with_history.velocity_rb.estimate_velocity(end).unwrap().velocity,
             without_history.velocity_rb.estimate_velocity(end).unwrap().velocity,
         );
+    }
+}
+
+#[cfg(test)]
+mod wheel_delta_tests {
+    use super::*;
+
+    const VIEWPORT: LogicalSize = LogicalSize::new(300., 500.);
+
+    #[test]
+    fn plain_wheel_is_unchanged() {
+        let delta = LogicalVector::new(0., -60.);
+        assert_eq!(wheel_delta(delta, VIEWPORT, false, false, false), delta);
+        assert_eq!(wheel_delta(delta, VIEWPORT, true, false, false), delta);
+    }
+
+    #[test]
+    fn ctrl_or_shift_scroll_by_pages_in_a_vertical_flickable() {
+        // 60 px (one wheel step) * 500 / 120 = 250 px, half the viewport.
+        let delta = LogicalVector::new(12., -60.);
+        let page = LogicalVector::new(12. * 300. / 120., -250.);
+        assert_eq!(wheel_delta(delta, VIEWPORT, false, false, true), page);
+        assert_eq!(wheel_delta(delta, VIEWPORT, false, true, true), page);
+        if !cfg!(target_os = "macos") {
+            assert_eq!(wheel_delta(delta, VIEWPORT, false, true, false), page);
+        }
+        // Ctrl with a sideways Flickable still pages.
+        assert_eq!(wheel_delta(delta, VIEWPORT, true, false, true), page);
+    }
+
+    #[test]
+    fn small_viewports_page_by_120() {
+        let delta = LogicalVector::new(0., 60.);
+        assert_eq!(
+            wheel_delta(delta, LogicalSize::new(50., 80.), false, false, true),
+            LogicalVector::new(0., 60.)
+        );
+    }
+
+    #[test]
+    fn shift_turns_the_wheel_sideways_where_the_flickable_scrolls_horizontally() {
+        if cfg!(target_os = "macos") {
+            return;
+        }
+        let delta = LogicalVector::new(15., -60.);
+        assert_eq!(wheel_delta(delta, VIEWPORT, true, true, false), LogicalVector::new(-60., 15.));
     }
 }

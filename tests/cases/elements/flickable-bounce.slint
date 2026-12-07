@@ -417,8 +417,8 @@ for (bounce, name) in [(AutoBool::Off, "off"), (AutoBool::On, "on")] {
 }
 ```
 
-// Same, but the next notch comes while the previous one is still animating.
-// The distance the previous one has left is added, so two notches scroll by 60 in total.
+// Same, but the next notch comes right after the previous one.
+// Each notch moves at once, so two notches scroll by 60 in total.
 ```rust
 use slint_testing::AutoBool;
 use slint::platform::WindowEvent;
@@ -439,9 +439,8 @@ for (bounce, name) in [(AutoBool::Off, "off"), (AutoBool::On, "on")] {
 
     notch(-30.);
     slint_testing::mock_elapsed_time(100);
-    // Reading the position evaluates the animation, like a rendered frame does
     let y = instance.get_fli_content_y();
-    assert!(y < 0. && y > -30., "Bounce {name}: the first notch is still animating, received: {y}");
+    assert_eq!(y, -30., "Bounce {name}: the first notch moved at once");
     notch(-30.);
     slint_testing::mock_elapsed_time(INFINITE_TIME_SPEND);
     assert!((instance.get_fli_content_y() - (-60.)).abs() < 0.1, "Bounce {name}: two notches scroll by 60, received: {}", instance.get_fli_content_y());
@@ -592,16 +591,14 @@ instance.window().dispatch_event(WindowEvent::internal(BackendMouseEvent::Wheel 
     delta_y: -300.,
     phase: TouchPhase::Moved,
 }));
+assert_eq!(instance.get_fli_content_y(), -300., "A wheel tick moves at once");
 advance_frames(3);
-let before_shrink = instance.get_fli_content_y();
-assert!(before_shrink < 0. && before_shrink > -100., "The fling must be moving before the content shrinks: {before_shrink}");
-assert!(instance.window().has_active_animations());
 
 instance.set_fli_content_height(instance.get_fli_height() + 100.);
 advance_frames(10_000 / 16);
 let settled_y = instance.get_fli_content_y();
-assert!(!instance.window().has_active_animations(), "The fling must settle within ten seconds");
-assert!((settled_y + 100.).abs() < 0.01, "The fling must settle at the new lower limit (-100), received: {settled_y}");
+assert!(!instance.window().has_active_animations(), "The content must settle within ten seconds");
+assert!((settled_y + 100.).abs() < 0.01, "The content must settle at the new lower limit (-100), received: {settled_y}");
 ```
 
 ```rust

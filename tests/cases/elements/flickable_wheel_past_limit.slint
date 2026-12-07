@@ -58,22 +58,18 @@ fn end_x(instance: &TestCase) -> f32 {
 
 const SETTLE: u64 = 100000;
 
-// Without bounce: the content shrinks while a wheel animation runs,
-// which leaves the content past its end. A tick down springs back.
-// Both waits are shorter than WHEEL_SCROLL_DURATION (180 ms),
-// so the animation keeps the content from being clamped when it shrinks.
+// Without bounce: the content shrinks under the scroll position (a wheel tick moves at once,
+// there is no animation to keep it past the end), and a tick down stays at the end.
 let instance = with_bounce(AutoBool::Off);
 wheel(&instance, 0., -100.);
-slint_testing::mock_elapsed_time(80);
 wheel(&instance, 0., 40.);
 instance.set_fli_content_height(430.);
-slint_testing::mock_elapsed_time(100);
-assert!(instance.get_fli_content_y() < end_y(&instance), "{} isn't past {}", instance.get_fli_content_y(), end_y(&instance));
 wheel(&instance, 0., -50.);
+assert_eq!(instance.get_fli_content_y(), end_y(&instance));
 slint_testing::mock_elapsed_time(SETTLE);
 assert_eq!(instance.get_fli_content_y(), end_y(&instance));
 
-// With bounce: from past the end, a tick down springs back.
+// With bounce: from past the end, a tick down moves back to the end.
 let instance = with_bounce(AutoBool::On);
 instance.set_fli_content_y(-1700.);
 assert!(instance.get_fli_content_y() < end_y(&instance));
@@ -88,7 +84,7 @@ wheel(&instance, 0., 300.);
 slint_testing::mock_elapsed_time(SETTLE);
 assert!(instance.get_fli_content_y() > end_y(&instance), "{} didn't scroll into the content", instance.get_fli_content_y());
 
-// With bounce, horizontally: from past the end, a tick further right springs back.
+// With bounce, horizontally: from past the end, a tick further right moves back to the end.
 let instance = with_bounce(AutoBool::On);
 instance.set_fli_content_x(-1300.);
 assert!(instance.get_fli_content_x() < end_x(&instance));

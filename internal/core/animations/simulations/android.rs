@@ -2,14 +2,6 @@
 // SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-Slint-Royalty-free-2.0 OR LicenseRef-Slint-Software-3.0
 
 //! Velocity-driven flings use the portable AOSP spline in [`spline`].
-//! Fixed-distance wheel motion uses the power curve from Flutter's `ClampingScrollSimulation`
-//! (scroll_simulation.dart), which is:
-//! Copyright 2014 The Flutter Authors. All rights reserved.
-//!
-//! Use of the original source is governed by a BSD-style license
-//!
-//! Original: <https://github.com/flutter/flutter/blob/d6bed8ff6135cdd414f14edc3063f761d47ca846/packages/flutter/lib/src/widgets/scroll_simulation.dart>
-//!
 
 use crate::animations::Instant;
 use crate::animations::simulations::{Direction, Parameter, PositionSimulation, Simulation};
@@ -20,10 +12,6 @@ use num_traits::Float;
 mod spline;
 
 const DEFAULT_FRICTION: f32 = 0.015;
-
-fn deceleration_rate() -> f32 {
-    f32::log10(0.78) / f32::log10(0.9)
-}
 
 /// Initial velocity in logical pixels per second and positive fling friction.
 #[derive(Debug, Clone)]
@@ -59,9 +47,7 @@ pub struct AndroidFlick {
     duration: Duration,
     // Max distance to travel when running the simulation infinitely
     distance: f32,
-    deceleration_rate: f32,
     traveled: f32,
-    wheel: bool,
     finished: bool,
 }
 
@@ -91,7 +77,6 @@ impl AndroidFlick {
             debug_assert!(data.initial_velocity <= 0.);
             Direction::Decreasing
         };
-        let deceleration_rate = deceleration_rate();
         let (duration, max_distance) = spline::parameters(data.initial_velocity, data.friction);
 
         Self {
@@ -101,34 +86,9 @@ impl AndroidFlick {
             start_time,
             duration,
             distance: max_distance,
-            deceleration_rate,
             traveled: 0.,
-            wheel: false,
             finished: false,
         }
-    }
-
-    /// Covers `distance` in `duration` along Flutter's power curve, for wheel scrolling.
-    pub fn new_with_distance(
-        start_value: f32,
-        limit_value: core::pin::Pin<alloc::boxed::Box<crate::Property<f32>>>,
-        distance: f32,
-        duration: Duration,
-    ) -> Self {
-        let velocity = if duration.is_zero() {
-            0.
-        } else {
-            distance * deceleration_rate() / duration.as_secs_f32()
-        };
-        let mut result = Self::new(
-            start_value,
-            limit_value,
-            AndroidFlickParameters::new_with_default_friction(velocity),
-        );
-        result.wheel = true;
-        result.distance = distance;
-        result.duration = duration;
-        result
     }
 
     fn sample(&self, elapsed: Duration) -> (f32, f32) {
@@ -139,15 +99,8 @@ impl AndroidFlick {
             return (0., self.data.initial_velocity);
         }
         let t = elapsed.as_secs_f32() / self.duration.as_secs_f32();
-        if self.wheel {
-            (
-                self.distance * (1. - (1. - t).powf(self.deceleration_rate)),
-                self.data.initial_velocity * (1. - t).powf(self.deceleration_rate - 1.),
-            )
-        } else {
-            let (position, slope) = spline::sample(t);
-            (position * self.distance, slope * self.distance / self.duration.as_secs_f32())
-        }
+        let (position, slope) = spline::sample(t);
+        (position * self.distance, slope * self.distance / self.duration.as_secs_f32())
     }
 
     fn step_internal(&mut self, current: &mut f32, new_tick: Instant) -> bool {

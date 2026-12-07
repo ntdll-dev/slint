@@ -1,0 +1,162 @@
+// Copyright © SixtyFPS GmbH <info@slint.dev>
+// SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-Slint-Royalty-free-2.0 OR LicenseRef-Slint-Software-3.0
+
+// Wheel and touchpad scrolling as Telegram Desktop's ElasticScroll and KineticScroller do it:
+// a wheel event without a phase moves at once, Ctrl or Shift scroll by pages in a Flickable that
+// only scrolls vertically, and a touchpad gesture ends in a fling decaying as v0 * exp(-4 t).
+
+export component TestCase inherits Window {
+    width: 300px;
+    height: 400px;
+
+    f := Flickable {
+        width: parent.width;
+        height: parent.height;
+        viewport-width: 300px;
+        viewport-height: 5000px;
+        flicked => {
+            root.flicked += 1;
+        }
+    }
+
+    out property <length> offset-y: -f.viewport-y;
+    out property <length> offset-x: -f.viewport-x;
+    in-out property <int> flicked;
+    in-out property <length> viewport-y <=> f.viewport-y;
+}
+
+/*
+```rust
+// A wheel event without a phase moves at once, within the limits
+use slint::platform::WindowEvent;
+use slint_testing::{BackendMouseEvent, LogicalPoint, TouchPhase};
+let instance = TestCase::new().unwrap();
+let wheel = |delta_y: f32| {
+    instance.window().dispatch_event(WindowEvent::internal(BackendMouseEvent::Wheel {
+        position: LogicalPoint::new(150., 200.),
+        delta_x: 0.,
+        delta_y,
+        phase: TouchPhase::Moved,
+    }));
+};
+
+wheel(-60.);
+assert_eq!(instance.get_offset_y(), 60.);
+assert_eq!(instance.get_flicked(), 1);
+wheel(-60.);
+assert_eq!(instance.get_offset_y(), 120.);
+slint_testing::mock_elapsed_time(1000);
+assert_eq!(instance.get_offset_y(), 120.);
+
+wheel(180.);
+assert_eq!(instance.get_offset_y(), 0.);
+
+instance.set_viewport_y(-4580.);
+wheel(-60.);
+assert_eq!(instance.get_offset_y(), 4600.);
+```
+
+```rust
+// Ctrl or Shift with the wheel scroll by pages: 60 px * 400 / 120
+use slint::platform::{Key, WindowEvent};
+use slint_testing::{BackendMouseEvent, LogicalPoint, TouchPhase};
+let instance = TestCase::new().unwrap();
+let wheel = |delta_y: f32| {
+    instance.window().dispatch_event(WindowEvent::internal(BackendMouseEvent::Wheel {
+        position: LogicalPoint::new(150., 200.),
+        delta_x: 0.,
+        delta_y,
+        phase: TouchPhase::Moved,
+    }));
+};
+
+slint_testing::send_keyboard_char(&instance, Key::Control.into(), true);
+wheel(-60.);
+slint_testing::send_keyboard_char(&instance, Key::Control.into(), false);
+assert_eq!(instance.get_offset_y(), 200.);
+
+// Shift doesn't turn the wheel sideways where the Flickable can't scroll sideways.
+if !cfg!(target_os = "macos") {
+    slint_testing::send_keyboard_char(&instance, Key::Shift.into(), true);
+    wheel(-60.);
+    slint_testing::send_keyboard_char(&instance, Key::Shift.into(), false);
+    assert_eq!(instance.get_offset_y(), 400.);
+    assert_eq!(instance.get_offset_x(), 0.);
+}
+
+wheel(-60.);
+assert_eq!(instance.get_offset_y() % 200., 60.);
+```
+
+```rust
+// A touchpad gesture ends in a fling: the velocity of its last 150 ms decaying as v0 * exp(-4 t)
+use slint::platform::WindowEvent;
+use slint_testing::{BackendMouseEvent, LogicalPoint, TouchPhase};
+fn wheel(instance: &TestCase, delta_y: f32, phase: TouchPhase) {
+    instance.window().dispatch_event(WindowEvent::internal(BackendMouseEvent::Wheel {
+        position: LogicalPoint::new(150., 200.),
+        delta_x: 0.,
+        delta_y,
+        phase,
+    }));
+}
+// 10 px every 10 ms; the first move loses the 8 px drag threshold.
+fn gesture(instance: &TestCase) {
+    wheel(instance, 0., TouchPhase::Started);
+    for _ in 0..10 {
+        slint_testing::mock_elapsed_time(10);
+        wheel(instance, -10., TouchPhase::Moved);
+    }
+    wheel(instance, 0., TouchPhase::Ended);
+}
+fn near(value: f32, expected: f32) {
+    assert!((value - expected).abs() < 0.5, "{value} isn't {expected}");
+}
+const RELEASED: f32 = 92.;
+// 9 deltas of 10 px after the first sample of the last 150 ms, over 90 ms.
+const VELOCITY: f32 = 1000.;
+
+let instance = TestCase::new().unwrap();
+gesture(&instance);
+assert_eq!(instance.get_offset_y(), RELEASED);
+assert_eq!(instance.get_flicked(), 11);
+slint_testing::mock_elapsed_time(250);
+near(instance.get_offset_y(), RELEASED + VELOCITY / 4. * (1. - (-1f32).exp()));
+slint_testing::mock_elapsed_time(5000);
+near(instance.get_offset_y(), RELEASED + VELOCITY / 4.);
+
+// The pointer moving away stops the fling where it is (not a move to where it is).
+let instance = TestCase::new().unwrap();
+gesture(&instance);
+slint_testing::mock_elapsed_time(50);
+instance.window().dispatch_event(WindowEvent::PointerMoved { position: slint::LogicalPosition::new(150., 200.) });
+slint_testing::mock_elapsed_time(50);
+near(instance.get_offset_y(), RELEASED + VELOCITY / 4. * (1. - (-0.4f32).exp()));
+instance.window().dispatch_event(WindowEvent::PointerMoved { position: slint::LogicalPosition::new(160., 210.) });
+let stopped = instance.get_offset_y();
+slint_testing::mock_elapsed_time(1000);
+assert_eq!(instance.get_offset_y(), stopped);
+
+// A wheel event without a phase during a fling stops it and moves from where it was.
+let instance = TestCase::new().unwrap();
+gesture(&instance);
+slint_testing::mock_elapsed_time(100);
+let flung = instance.get_offset_y();
+wheel(&instance, -60., TouchPhase::Moved);
+near(instance.get_offset_y(), flung + 60.);
+slint_testing::mock_elapsed_time(1000);
+near(instance.get_offset_y(), flung + 60.);
+
+// A gesture held still for longer than 150 ms before the fingers lift doesn't fling.
+let instance = TestCase::new().unwrap();
+wheel(&instance, 0., TouchPhase::Started);
+slint_testing::mock_elapsed_time(10);
+wheel(&instance, -9., TouchPhase::Moved);
+slint_testing::mock_elapsed_time(100);
+wheel(&instance, -1., TouchPhase::Moved);
+slint_testing::mock_elapsed_time(200);
+wheel(&instance, 0., TouchPhase::Ended);
+slint_testing::mock_elapsed_time(1000);
+assert_eq!(instance.get_offset_y(), 2.);
+```
+*/

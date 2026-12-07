@@ -6,7 +6,6 @@
 
 use alloc::boxed::Box;
 use core::pin::Pin;
-use core::time::Duration;
 
 use crate::Property;
 use crate::animations::Instant;
@@ -18,8 +17,6 @@ use crate::items::AutoBool;
 use crate::lengths::{LogicalPoint, LogicalRect, LogicalVector, RectLengths};
 
 pub enum FlickAnimationParameter {
-    /// Cover a fixed distance in a fixed duration, e.g. wheel scrolling.
-    Distance { delta: f32, duration: Duration },
     /// Start from an estimated release velocity, e.g. a touch flick.
     Velocity { velocity: f32 },
 }
@@ -163,29 +160,12 @@ impl FlickAnimation {
         limit_value: Pin<Box<Property<f32>>>,
     ) -> FlickAnimation {
         if Self::use_bounce(bounce) {
-            let params = match animation_parameter {
-                FlickAnimationParameter::Velocity { velocity } => {
-                    BounceFlickParameters::new(velocity)
-                }
-                FlickAnimationParameter::Distance { delta, duration } => {
-                    BounceFlickParameters::new_with_distance(delta, duration)
-                }
-            };
+            let FlickAnimationParameter::Velocity { velocity } = animation_parameter;
+            let params = BounceFlickParameters::new(velocity);
             FlickAnimation::Bounce(params.simulation(start_value, limit_value))
         } else {
-            let params = match animation_parameter {
-                FlickAnimationParameter::Velocity { velocity } => {
-                    AndroidFlickParameters::new_with_default_friction(velocity)
-                }
-                FlickAnimationParameter::Distance { delta, duration } => {
-                    return FlickAnimation::Android(AndroidFlick::new_with_distance(
-                        start_value,
-                        limit_value,
-                        delta,
-                        duration,
-                    ));
-                }
-            };
+            let FlickAnimationParameter::Velocity { velocity } = animation_parameter;
+            let params = AndroidFlickParameters::new_with_default_friction(velocity);
             FlickAnimation::Android(params.simulation(start_value, limit_value))
         }
     }

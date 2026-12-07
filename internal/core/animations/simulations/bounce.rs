@@ -89,13 +89,6 @@ impl BounceFlickParameters {
     pub fn new(initial_velocity: f32) -> Self {
         Self { initial_velocity }
     }
-    pub fn new_with_distance(distance: f32, _duration: Duration) -> Self {
-        let drag_log = f32::ln(DRAG);
-        // finalX - x0 = (v0 - v_stop) / -drag_log  =>  v0 = -distance * drag_log + v_stop
-        let stop_velocity =
-            if distance == 0. { 0. } else { distance.signum() * DECELERATION_STOP_VELOCITY };
-        Self { initial_velocity: -distance * drag_log + stop_velocity }
-    }
 }
 
 impl Parameter for BounceFlickParameters {
