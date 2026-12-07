@@ -3729,6 +3729,11 @@ fn build(l: &mut Loader) {
             /// The text to display in the tooltip.
             /// Don't set this property when using custom content.
             in property <styled-text> text;
+            /// How long the pointer rests over the element before the tooltip shows
+            /// (Tetogram: Telegram Desktop shows its tooltips after 1000 ms). Default 500ms.
+            in property <duration> delay;
+            /// How far below the pointer the tooltip shows. Default 8px.
+            in property <length> offset;
         }
     }
 

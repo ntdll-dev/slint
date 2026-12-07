@@ -1123,6 +1123,19 @@ impl WindowInner {
                     break;
                 }
 
+                // Tetogram: a popup opened from inside the popup below it (a submenu of a
+                // `PopupWindow` menu) lets the mouse outside it through to that popup, as the
+                // built-in menus do: the parent menu keeps tracking the hover while the submenu
+                // is open (Telegram Desktop's `PopupMenu::forwardMouseMove`).
+                let nested_in_lower = idx > 0
+                    && popup.parent_item.upgrade().is_some_and(|item| {
+                        active_popups.borrow().get(idx - 1).is_some_and(|lower| {
+                            vtable::VRc::ptr_eq(item.item_tree(), &lower.component)
+                        })
+                    });
+                if nested_in_lower && matches!(popup.window_kind, WindowKind::Popup) {
+                    continue;
+                }
                 if !matches!(popup.window_kind, WindowKind::Menu) {
                     break;
                 } else if popup_to_close.is_some() {

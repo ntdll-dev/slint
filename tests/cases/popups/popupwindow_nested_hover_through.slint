@@ -1,0 +1,74 @@
+// Copyright © SixtyFPS GmbH <info@slint.dev>
+// SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-Slint-Royalty-free-2.0 OR LicenseRef-Slint-Software-3.0
+
+// Tetogram: a popup shown from inside another popup (a submenu) lets the mouse outside it
+// through to the popup below, so the parent menu still sees the hover.
+
+export component TestCase inherits Window {
+    width: 300phx;
+    height: 300phx;
+    in-out property <bool> parent-hover;
+    in-out property <bool> sub-hover;
+    in-out property <bool> sub-open;
+    out property <bool> menu-open: menu.is-open;
+
+    public function open() {
+        menu.show();
+    }
+
+    menu := PopupWindow {
+        x: 0;
+        y: 0;
+        width: 100phx;
+        height: 100phx;
+        close-policy: close-on-click-outside;
+        parent-ta := TouchArea {
+            changed has-hover => { root.parent-hover = self.has-hover; }
+            clicked => {
+                sub.show();
+                root.sub-open = true;
+            }
+        }
+        sub := PopupWindow {
+            x: 100phx;
+            y: 0;
+            width: 100phx;
+            height: 100phx;
+            close-policy: close-on-click-outside;
+            sub-ta := TouchArea {
+                changed has-hover => { root.sub-hover = self.has-hover; }
+            }
+        }
+    }
+}
+
+/*
+
+```rust
+use slint::{platform::WindowEvent, platform::PointerEventButton, LogicalPosition};
+
+let instance = TestCase::new().unwrap();
+instance.invoke_open();
+let at = |x: f32, y: f32| LogicalPosition::new(x, y);
+instance.window().dispatch_event(WindowEvent::PointerMoved { position: at(50.0, 50.0) });
+instance.window().dispatch_event(WindowEvent::PointerPressed { position: at(50.0, 50.0), button: PointerEventButton::Left });
+instance.window().dispatch_event(WindowEvent::PointerReleased { position: at(50.0, 50.0), button: PointerEventButton::Left });
+assert!(instance.get_sub_open());
+
+// Over the submenu: it has the hover.
+instance.window().dispatch_event(WindowEvent::PointerMoved { position: at(150.0, 50.0) });
+assert!(instance.get_sub_hover());
+assert!(!instance.get_parent_hover());
+
+// Back over the parent menu while the submenu is open: the parent sees the hover.
+instance.window().dispatch_event(WindowEvent::PointerMoved { position: at(50.0, 60.0) });
+assert!(instance.get_parent_hover());
+assert!(!instance.get_sub_hover());
+
+// A press on the parent menu closes the submenu only.
+instance.window().dispatch_event(WindowEvent::PointerPressed { position: at(50.0, 60.0), button: PointerEventButton::Left });
+instance.window().dispatch_event(WindowEvent::PointerReleased { position: at(50.0, 60.0), button: PointerEventButton::Left });
+assert!(instance.get_menu_open());
+```
+
+*/

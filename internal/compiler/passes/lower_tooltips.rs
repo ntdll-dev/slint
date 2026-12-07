@@ -409,6 +409,9 @@ fn lower_tooltips_in_component(
         if has_text_binding {
             copy_binding(TEXT);
         }
+        // Tetogram: the delay and the offset may be set on the `Tooltip` too.
+        copy_binding("delay");
+        copy_binding(OFFSET);
 
         let tooltip_offset = NamedReference::new(&tooltip_area, SmolStr::new_static(OFFSET));
         let pointer_x = NamedReference::new(&tooltip_area, SmolStr::new_static(MOUSE_X));

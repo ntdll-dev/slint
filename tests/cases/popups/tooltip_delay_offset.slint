@@ -1,0 +1,38 @@
+// Copyright © SixtyFPS GmbH <info@slint.dev>
+// SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-Slint-Royalty-free-2.0 OR LicenseRef-Slint-Software-3.0
+
+// Tetogram: `delay` set on a `Tooltip` (Telegram Desktop shows tooltips after 1000 ms).
+
+export component TestCase {
+    width: 200phx;
+    height: 200phx;
+    in-out property <int> init-count;
+    Rectangle {
+        Tooltip {
+            delay: 1000ms;
+            offset: 20px;
+            Rectangle {
+                init => {
+                    root.init-count += 1;
+                }
+            }
+        }
+    }
+}
+
+/*
+
+```rust
+use slint::{platform::WindowEvent, LogicalPosition};
+
+let instance = TestCase::new().unwrap();
+instance.window().dispatch_event(WindowEvent::PointerMoved {
+    position: LogicalPosition::new(50.0, 50.0),
+});
+slint_testing::mock_elapsed_time(600);
+assert_eq!(instance.get_init_count(), 0, "not after the default 500 ms");
+slint_testing::mock_elapsed_time(500);
+assert_eq!(instance.get_init_count(), 1, "after 1000 ms");
+```
+
+*/
