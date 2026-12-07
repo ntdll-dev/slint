@@ -974,3 +974,205 @@ fn stick_to_start_keeps_the_pixel_position_when_the_row_at_the_top_edge_moves_up
     assert_close(h.y_of(51).unwrap(), -10.);
     assert_close(h.content_y(), -2560.);
 }
+
+impl Harness {
+    /// `first-visible-row` and `last-visible-row` as the widget's bindings compute them: from the
+    /// `content-y` that is set and the queries.
+    fn bound_range(&self) -> (i32, i32) {
+        let top = -self.content_y();
+        (
+            self.state.query(query::ROW_AT, top + 0.01) as i32,
+            self.state.query(query::ROW_AT, top + self.height - 0.01) as i32,
+        )
+    }
+
+    /// `anchor-offset` as the widget's binding computes it.
+    fn bound_anchor_offset(&self) -> f32 {
+        let (first, _) = self.bound_range();
+        -self.content_y() - self.state.query(query::ROW_TOP, first as f32)
+    }
+
+    /// The first and the last row that the last pass put in the viewport.
+    fn shown_range(&self) -> (i32, i32) {
+        let rows = self.visible_rows();
+        (*rows.first().unwrap() as i32, *rows.last().unwrap() as i32)
+    }
+
+    /// The bindings give the rows `range` right after a model change, before the layout pass
+    /// writes the new `content-y`, and after it, where the pass shows them.
+    #[track_caller]
+    fn assert_range_through_the_pass(&mut self, range: (i32, i32)) {
+        assert_eq!(self.bound_range(), range, "before the pass");
+        let offset = self.bound_anchor_offset();
+        self.pass();
+        assert_eq!(self.bound_range(), range, "after the pass");
+        assert_eq!(self.shown_range(), range, "shown by the pass");
+        assert_close(self.bound_anchor_offset(), offset);
+    }
+}
+
+/// A history of 200 rows of 40 px (the unmeasured ones count as the average), scrolled to row 100.
+fn history_at_row_100() -> Harness {
+    let mut h = Harness::new(rows(200, 40.), false);
+    h.user_scroll(4000.);
+    h.pass();
+    assert_eq!(h.bound_range(), (100, 112));
+    assert_eq!(h.shown_range(), (100, 112));
+    h
+}
+
+#[test]
+fn the_visible_range_follows_rows_removed_above_before_the_pass() {
+    let mut h = history_at_row_100();
+    h.remove(0, 50);
+    // Not 100-112: those are the rows 50 further now.
+    assert_eq!(h.bound_range(), (50, 62));
+    assert_close(h.bound_anchor_offset(), 0.);
+    assert_close(h.state.query(query::ROW_TOP, 50.), 4000.);
+    h.assert_range_through_the_pass((50, 62));
+    assert_close(h.content_y(), -2000.);
+    assert_close(h.state.query(query::ROW_TOP, 50.), 2000.);
+}
+
+#[test]
+fn the_visible_range_follows_rows_inserted_above_before_the_pass() {
+    let mut h = history_at_row_100();
+    h.insert(0, &[40.; 50]);
+    assert_eq!(h.bound_range(), (150, 162));
+    h.assert_range_through_the_pass((150, 162));
+    assert_close(h.content_y(), -6000.);
+}
+
+#[test]
+fn the_visible_range_follows_rows_removed_and_inserted_in_one_go() {
+    // A page loaded at the end, the start of the window trimmed.
+    let mut h = history_at_row_100();
+    h.remove(0, 50);
+    assert_eq!(h.bound_range(), (50, 62));
+    h.insert(150, &[40.; 50]);
+    h.assert_range_through_the_pass((50, 62));
+    assert_close(h.content_y(), -2000.);
+
+    // Removed above and inserted above, other heights than the estimate.
+    h.remove(0, 40);
+    assert_eq!(h.bound_range(), (10, 22));
+    h.insert(0, &[70.; 20]);
+    assert_eq!(h.bound_range(), (30, 42));
+    h.insert(5, &[25.; 3]);
+    h.remove(1, 2);
+    h.assert_range_through_the_pass((31, 43));
+}
+
+#[test]
+fn the_visible_range_follows_rows_removed_above_a_view_stuck_to_the_end() {
+    let mut h = Harness::new(rows(200, 40.), true);
+    assert_eq!(h.bound_range(), (187, 199));
+    h.remove(0, 50);
+    h.assert_range_through_the_pass((137, 149));
+    assert!(h.stuck());
+    assert_close(h.content_y(), -(6000. - VIEWPORT));
+}
+
+#[test]
+fn the_visible_range_stays_while_the_end_grows_with_end_growth_duration() {
+    let mut h = Harness::new(rows(200, 40.), true);
+    h.config().end_growth_duration = 150;
+    h.pass();
+    h.insert(200, &[40.; 5]);
+    // The new rows slide in from where the view was.
+    h.assert_range_through_the_pass((187, 199));
+    h.settle();
+    assert_eq!(h.bound_range(), (192, 204));
+    h.remove(0, 50);
+    h.assert_range_through_the_pass((142, 154));
+}
+
+#[test]
+fn the_visible_range_follows_a_row_moved_up_past_the_top_edge_of_a_chat_list() {
+    let mut h = chat_list();
+    h.user_scroll(2510.);
+    h.pass();
+    assert_eq!(h.bound_range(), (50, 60));
+    // The row at the top edge moves up: the view keeps its pixel position.
+    move_row(&mut h, 50, 0);
+    h.assert_range_through_the_pass((50, 60));
+    assert_close(h.content_y(), -2510.);
+    // A row below moves up past the edge: the visible rows stay.
+    move_row(&mut h, 70, 0);
+    h.assert_range_through_the_pass((51, 61));
+}
+
+#[test]
+fn the_visible_range_follows_rows_removed_under_a_view_clamped_to_the_end() {
+    let mut h = history_at_row_100();
+    // Rows 110.. removed: the content ends at row 109, the view goes down to the new end.
+    h.remove(110, 90);
+    h.assert_range_through_the_pass((97, 109));
+}
+
+#[test]
+fn the_visible_range_never_points_to_other_rows_than_the_pass_shows() {
+    for seed in 1..=12u64 {
+        let mut random = Lcg(seed);
+        let stuck = seed % 3 == 0;
+        let mut h = Harness::new(varied_rows(300), stuck);
+        if seed % 4 == 1 {
+            h.config().end_growth_duration = 150;
+        }
+        if seed % 5 == 2 {
+            h.config().stick_to_start = true;
+        }
+        h.pass();
+        for step in 0..150 {
+            // Scroll somewhere, or not.
+            if random.next() % 3 == 0 {
+                let distance = (random.next() % 2000) as f32 - 1000.;
+                h.user_scroll(distance);
+                h.pass();
+            }
+            h.pass();
+            let shown = h.instantiated();
+            // A few changes in one go, outside the rows that the pass measures: above them
+            // (a history window trimmed or a page loaded before it) or below them.
+            let mut first_shown = shown.start;
+            let mut after_shown = shown.end;
+            for _ in 0..1 + random.next() % 3 {
+                let count = 1 + (random.next() % 40) as usize;
+                let heights: Vec<f32> =
+                    (0..count).map(|_| 20. + (random.next() % 80) as f32).collect();
+                match random.next() % 4 {
+                    0 if first_shown > 0 => {
+                        let index = (random.next() as usize) % first_shown;
+                        let count = count.min(first_shown - index);
+                        h.remove(index, count);
+                        first_shown -= count;
+                        after_shown -= count;
+                    }
+                    // Not at the start of a list stuck to it, where they would show.
+                    1 if !(h.state.stick_to_start && h.content_y() >= -0.01) => {
+                        let index = (random.next() as usize) % (first_shown + 1);
+                        h.insert(index, &heights);
+                        first_shown += count;
+                        after_shown += count;
+                    }
+                    // Below, far enough not to bring the end into view.
+                    2 if h.ops.heights.len() > after_shown + 60 => {
+                        let index = after_shown + 20;
+                        let count = count.min(h.ops.heights.len() - index - 40);
+                        h.remove(index, count);
+                    }
+                    _ if !h.stuck() => {
+                        let index = h.ops.heights.len();
+                        h.insert(index, &heights);
+                    }
+                    _ => {}
+                }
+            }
+            let context = alloc::format!("seed {seed}, step {step}");
+            let before = h.bound_range();
+            h.pass();
+            assert_eq!(h.bound_range(), before, "{context}: the pass moved the visible rows");
+            assert_eq!(h.shown_range(), before, "{context}: the pass shows other rows");
+        }
+    }
+}

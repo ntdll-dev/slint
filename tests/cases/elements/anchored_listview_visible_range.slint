@@ -1,0 +1,171 @@
+// Copyright © Tetogram contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
+// Tetogram: rows removed or inserted above the visible rows of an AnchoredListView renumber the
+// visible rows at once. `first-visible-row`, `last-visible-row` and `visible-range-changed` give
+// the new numbers of the rows on screen from the model notification on, before the layout pass
+// writes the new `content-y`, and never the rows that took the old numbers.
+// See internal/core/model/repeater/anchored.rs.
+
+//ignore: cpp,js,pyi
+
+import { AnchoredListView } from "std-widgets.slint";
+
+export component TestCase inherits Window {
+    width: 300px;
+    height: 640px;
+
+    in property <[int]> rows;
+    in-out property <length> content-y <=> list.content-y;
+    out property <int> first-visible-row <=> list.first-visible-row;
+    out property <int> last-visible-row <=> list.last-visible-row;
+    out property <length> anchor-offset <=> list.anchor-offset;
+    out property <length> row-50-top: list.row-top(50);
+    // Every `visible-range-changed`, as "first:last ".
+    in-out property <string> ranges;
+
+    list := AnchoredListView {
+        width: 300px;
+        height: 640px;
+        stick-to-end: false;
+        can-stick: false;
+        visible-range-changed(first, last) => {
+            root.ranges += first + ":" + last + " ";
+        }
+        for id in root.rows: Rectangle {
+            height: 40px;
+            background: mod(id, 2) == 0 ? blue : red;
+        }
+    }
+}
+
+/*
+```rust
+use slint::{LogicalPosition, Model, ModelNotify, ModelTracker, platform::WindowEvent};
+use std::{cell::RefCell, ops::Range, rc::Rc};
+
+// The ids of the rows; a change of several rows is one notification, like a page of a history.
+struct Rows {
+    ids: RefCell<Vec<i32>>,
+    notify: ModelNotify,
+}
+impl Model for Rows {
+    type Data = i32;
+    fn row_count(&self) -> usize {
+        self.ids.borrow().len()
+    }
+    fn row_data(&self, row: usize) -> Option<i32> {
+        self.ids.borrow().get(row).copied()
+    }
+    fn model_tracker(&self) -> &dyn ModelTracker {
+        &self.notify
+    }
+}
+impl Rows {
+    fn remove(&self, index: usize, count: usize) {
+        self.ids.borrow_mut().drain(index..index + count);
+        self.notify.row_removed(index, count);
+    }
+    fn insert(&self, index: usize, ids: Range<i32>) {
+        let count = ids.len();
+        self.ids.borrow_mut().splice(index..index, ids);
+        self.notify.row_added(index, count);
+    }
+    fn push(&self, ids: Range<i32>) {
+        let index = self.row_count();
+        self.insert(index, ids);
+    }
+    fn index_of(&self, id: i32) -> i32 {
+        self.ids.borrow().iter().position(|i| *i == id).unwrap() as i32
+    }
+}
+
+let instance = TestCase::new().unwrap();
+let window = instance.window();
+let rows = Rc::new(Rows { ids: RefCell::new((0..200).collect()), notify: Default::default() });
+instance.set_rows(rows.clone().into());
+
+// One iteration of the event loop: the change handlers run first, then a frame is drawn, which
+// does the layout pass (`draw_contents` instantiates the tree, running the change handlers again).
+let handlers = || slint::platform::update_timers_and_animations();
+let draw = || {
+    i_slint_core::window::WindowInner::from_pub(window).draw_contents(|_, _| ());
+};
+let frame = || {
+    slint_testing::mock_elapsed_time(16);
+    window.dispatch_event(WindowEvent::PointerMoved { position: LogicalPosition::new(-10., -10.) });
+    draw();
+    handlers();
+};
+// The rows with ids `first_id..=last_id` are on screen, as `first-visible-row` /
+// `last-visible-row` say, and every `visible-range-changed` since the last check gave them.
+let check = |stage: &str, first_id: i32, last_id: i32| {
+    let (first, last) = (rows.index_of(first_id), rows.index_of(last_id));
+    assert_eq!(
+        (instance.get_first_visible_row(), instance.get_last_visible_row()),
+        (first, last),
+        "{stage}: visible rows"
+    );
+    assert_eq!(instance.get_anchor_offset(), 0., "{stage}: anchor offset");
+    let ranges = instance.get_ranges();
+    for range in ranges.split_whitespace() {
+        assert_eq!(range, format!("{first}:{last}"), "{stage}: visible-range-changed in {ranges:?}");
+    }
+    instance.set_ranges(Default::default());
+};
+// Every moment of a model change: right after each notification, after the change handlers,
+// after a frame (the layout pass), and after the next iteration.
+let change = |stage: &str, first_id: i32, last_id: i32, edits: &[&dyn Fn()]| {
+    for (i, edit) in edits.iter().enumerate() {
+        edit();
+        check(&format!("{stage}, after notification {i}"), first_id, last_id);
+    }
+    handlers();
+    check(&format!("{stage}, after the change handlers"), first_id, last_id);
+    draw();
+    check(&format!("{stage}, after the layout pass"), first_id, last_id);
+    assert_eq!(
+        instance.get_content_y(),
+        -40. * rows.index_of(first_id) as f32,
+        "{stage}: content-y after the layout pass"
+    );
+    assert_eq!(instance.get_row_50_top(), 50. * 40., "{stage}: row-top");
+    frame();
+    check(&format!("{stage}, after the next frame"), first_id, last_id);
+};
+
+frame();
+assert_eq!(instance.get_ranges(), "0:15 ");
+instance.set_ranges(Default::default());
+instance.set_content_y(-4000.);
+frame();
+frame();
+check("scrolled to the middle", 100, 115);
+assert_eq!(instance.get_content_y(), -4000.);
+
+// 50 rows removed above: the visible rows are 50-65 at once, and the event says so.
+rows.remove(0, 50);
+check("removed 50 above, at once", 100, 115);
+assert_eq!(instance.get_ranges(), "");
+handlers();
+assert_eq!(instance.get_ranges(), "50:65 ");
+check("removed 50 above, after the change handlers", 100, 115);
+draw();
+check("removed 50 above, after the layout pass", 100, 115);
+assert_eq!(instance.get_content_y(), -2000.);
+frame();
+check("removed 50 above, after the next frame", 100, 115);
+
+// 50 rows inserted above.
+change("inserted 50 above", 100, 115, &[&|| rows.insert(0, 1000..1050)]);
+assert_eq!(rows.index_of(100), 100);
+
+// Removed and inserted in one iteration: a page loaded at the end, the start of the window trimmed.
+change("removed 50 above, appended 50", 100, 115, &[&|| rows.remove(0, 50), &|| rows.push(200..250)]);
+assert_eq!(rows.index_of(100), 50);
+change("removed 40 above, inserted 20 above", 100, 115, &[&|| rows.remove(0, 40), &|| rows.insert(0, 2000..2020)]);
+assert_eq!(rows.index_of(100), 30);
+change("inserted 60 above, removed 10 above", 100, 115, &[&|| rows.insert(0, 3000..3060), &|| rows.remove(0, 10)]);
+assert_eq!(rows.index_of(100), 80);
+```
+*/

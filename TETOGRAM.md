@@ -46,6 +46,7 @@ This is a fork of [Slint](https://github.com/slint-ui/slint) used by
 - `build(winit): winit, winit-wayland and winit-x11 0.31.0-beta.4 (reworked data transfer, X11 drag state reset)`
 - `docs: winit 0.31 notes in TETOGRAM.md (AccessKit disabled, native popups on a side branch, what Wayland needs checked)`
 - `fix(core): StyledText without a selection lets mouse events away from links through, as Text does`
+- `fix(core): AnchoredListView rows above the anchor removed or inserted renumber the visible rows at once (first/last-visible-row and visible-range-changed before the layout moves content-y)`
 
 ## winit 0.31
 

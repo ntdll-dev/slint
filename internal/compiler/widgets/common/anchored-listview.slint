@@ -109,6 +109,8 @@ export component AnchoredListView inherits ScrollView {
 
     // The geometry of the rows, in content coordinates (like the `y` of a row plus `content-y`).
     // Unmeasured rows are estimated. Bindings that use these follow the changes of the heights.
+    // After a model change, until the layout writes the new `content-y`, they answer for the
+    // `content-y` that is still set: the rows on screen already have their new numbers.
     pure public function row-top(row: int) -> length {
         self.anchored-geometry(0, row) * 1px
     }

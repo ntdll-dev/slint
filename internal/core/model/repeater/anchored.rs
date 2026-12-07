@@ -27,6 +27,13 @@
 //! moves the anchor by the same distance; the flick physics are incremental, so the anchor
 //! compensation in the middle of a flick doesn't stop it.
 //!
+//! A model change renumbers the rows at once, but `content-y` only moves with the next layout
+//! pass. Until then the geometry queries (`row-at`, `row-top`, and so `first-visible-row`,
+//! `last-visible-row`, `visible-range-changed`) answer in the coordinates of the `content-y` that
+//! is still set: shifted by how far the pass will move the content
+//! ([`AnchoredState::pending_shift`]), so that they always give the new numbers of the rows that
+//! are on screen, never the rows that took their old numbers.
+//!
 //! The standard ListView's algorithm (`update_visible_instances`) is not used at all for an
 //! `AnchoredListView`; only the instance storage ([`RepeaterInstanceOps`]) and the model change
 //! notifications are shared.
@@ -382,6 +389,17 @@ pub(super) struct AnchoredState {
     /// With `stick-to-start`, the anchor row was removed since the last pass: the viewport's
     /// top edge stays here (in content coordinates) rather than at a row.
     kept_view_top: Option<f32>,
+    /// How far the next layout pass moves the viewport's top edge up in the content, for the
+    /// model changes since the last pass (rows removed above the anchor make it positive, rows
+    /// inserted there negative). The queries add it to the tops of the rows, so that they agree
+    /// with the `content-y` that the last pass wrote and that is still set.
+    pending_shift: f32,
+    /// The config of the last pass, to recompute the content geometry on model changes.
+    config: Option<AnchoredListViewConfig>,
+    /// `max_view_top` as of the last pass: where the content ended on screen.
+    written_end: f32,
+    /// `content-y` was driven by a binding in the last pass (not clamped to the content).
+    content_y_driven: bool,
 }
 
 impl Default for AnchoredState {
@@ -400,6 +418,10 @@ impl Default for AnchoredState {
             appended: false,
             stick_to_start: false,
             kept_view_top: None,
+            pending_shift: 0.,
+            config: None,
+            written_end: 0.,
+            content_y_driven: false,
         }
     }
 }
@@ -470,8 +492,64 @@ impl AnchoredState {
         self.content_height = natural + room;
     }
 
+    /// The viewport's top edge (in content coordinates) that the next layout pass gives before it
+    /// measures any row, if nothing else moves the content: where the model changes since the
+    /// last pass put it. Follows the steps of [`Self::layout`] up to the measuring.
+    fn next_view_top(&self) -> Option<f32> {
+        let written = self.written_content_y?;
+        let config = self.config.as_ref()?;
+        let view_top = match self.anchor? {
+            // A view at the start of the content stays there.
+            Anchor::Row { .. }
+                if self.stick_to_start && self.flight.is_none() && written >= -EPSILON =>
+            {
+                0.
+            }
+            Anchor::Row { .. } if self.kept_view_top.is_some() => {
+                self.kept_view_top.unwrap_or_default()
+            }
+            // Content growing at the end slides in from where the view was.
+            Anchor::End { offset }
+                if self.appended && config.end_growth_duration > 0 && self.flight.is_none() =>
+            {
+                let old_view_top = self.written_end + offset;
+                if self.max_view_top() - old_view_top > EPSILON {
+                    old_view_top
+                } else {
+                    self.max_view_top() + offset
+                }
+            }
+            anchor => self.view_top_for(anchor),
+        };
+        Some(if self.content_y_driven { view_top } else { view_top.clamp(0., self.max_view_top()) })
+    }
+
     /// Implements the [`ModelChangeListener`](super::ModelChangeListener) notifications.
     pub(super) fn row_added(&mut self, index: usize, count: usize) {
+        let view_top = self.next_view_top();
+        self.insert_rows(index, count);
+        self.model_changed(view_top);
+    }
+
+    pub(super) fn row_removed(&mut self, index: usize, count: usize) {
+        let view_top = self.next_view_top();
+        self.remove_rows(index, count);
+        self.model_changed(view_top);
+    }
+
+    /// After a model change: the content geometry with the new rows, and how far the next pass
+    /// moves the content from where it was before the change (`old_view_top`).
+    fn model_changed(&mut self, old_view_top: Option<f32>) {
+        if let Some(config) = self.config.take() {
+            self.update_content_geometry(&config);
+            self.config = Some(config);
+        }
+        if let (Some(old), Some(new)) = (old_view_top, self.next_view_top()) {
+            self.pending_shift += old - new;
+        }
+    }
+
+    fn insert_rows(&mut self, index: usize, count: usize) {
         let old_count = self.row_count();
         self.heights.splice(index, 0, count);
         if index >= old_count && old_count > 0 {
@@ -503,7 +581,7 @@ impl AnchoredState {
         }
     }
 
-    pub(super) fn row_removed(&mut self, index: usize, count: usize) {
+    fn remove_rows(&mut self, index: usize, count: usize) {
         let old_count = self.row_count();
         let count = count.min(old_count.saturating_sub(index));
         if count == 0 {
@@ -566,18 +644,19 @@ impl AnchoredState {
         self.request = Some(request);
     }
 
-    /// Answers a query of the widget's `anchored-geometry` function.
+    /// Answers a query of the widget's `anchored-geometry` function, in the coordinates of the
+    /// `content-y` that the last pass wrote (see [`Self::pending_shift`]).
     pub(super) fn query(&self, op: i32, value: f32) -> f32 {
         let n = self.row_count();
         let row = |value: f32| (value.max(0.) as usize).min(n);
         match op {
-            query::ROW_TOP => self.row_top(row(value)),
+            query::ROW_TOP => self.row_top(row(value)) + self.pending_shift,
             query::ROW_HEIGHT if (value as usize) < n && value >= 0. => {
                 self.heights.height(value as usize, self.estimate)
             }
             query::ROW_AT => self
                 .heights
-                .row_at((value - self.padding_top) as f64, self.estimate)
+                .row_at((value - self.pending_shift - self.padding_top) as f64, self.estimate)
                 .map_or(-1., |row| row as f32),
             query::ROW_MEASURED if value >= 0. => {
                 self.heights.get(value as usize).map_or(0., |_| 1.)
@@ -619,6 +698,8 @@ impl AnchoredState {
             }
         }
         self.stick_to_start = config.stick_to_start;
+        self.config = Some(config.clone());
+        self.content_y_driven = props.content_y_driven_by_binding();
         if row_count == 0 {
             ops.splice(0, ops.len(), 0);
             layout_state.offset = 0;
@@ -631,6 +712,8 @@ impl AnchoredState {
             props.content_width_set(LogicalLength::new(listview_width as Coord));
             props.content_y_set(LogicalLength::default());
             self.written_content_y = Some(0.);
+            self.written_end = self.max_view_top();
+            outcome.geometry_changed |= core::mem::take(&mut self.pending_shift) != 0.;
             // `stick-to-end` stays as it is until there are rows to stick to.
             return outcome;
         }
@@ -641,11 +724,16 @@ impl AnchoredState {
             return outcome;
         }
 
+        // This pass writes the `content-y` that the queries answered for until now.
+        outcome.geometry_changed |= core::mem::take(&mut self.pending_shift) != 0.;
+
         // A new width changes the heights of the rows: the rows around the viewport are measured
         // again below, the others keep their heights for the old width as estimates.
         let old_padding_top = self.padding_top;
         let old_content_height = self.content_height;
-        let old_end = self.max_view_top();
+        // Where the content ended on screen (the model changes since then are already in
+        // `content_height`).
+        let old_end = self.written_end;
         let first_pass = self.anchor.is_none();
         self.viewport_height = listview_height;
         self.update_content_geometry(&config);
@@ -795,6 +883,7 @@ impl AnchoredState {
             props.content_y_set(LogicalLength::new(new_content_y as Coord));
         }
         self.written_content_y = Some(new_content_y);
+        self.written_end = self.max_view_top();
 
         // What stays in place from now on.
         let max_top = self.max_view_top();
