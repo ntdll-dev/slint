@@ -1339,6 +1339,17 @@ fn build(l: &mut Loader) {
         @shadowable in property <color> selection-foreground-color: computed; // Palette.selection-foreground set in apply_default_properties_from_style
         /// `true` when text is selected.
         @shadowable out property <bool> has-selection { BuiltinFunction.StyledTextHasSelection }
+        /// Tetogram: where the selection starts, in characters (Unicode scalar values) of the
+        /// text without markup, the text `copy()` puts on the clipboard. Not greater than
+        /// `selection-end`; both are 0 when nothing is selected.
+        /// (`set-selection-offsets` takes UTF-8 byte offsets instead.)
+        @shadowable out property <int> selection-start { BuiltinFunction.StyledTextSelectionStart }
+        /// Tetogram: where the selection ends, in characters of the text without markup;
+        /// see `selection-start`.
+        @shadowable out property <int> selection-end { BuiltinFunction.StyledTextSelectionEnd }
+        /// Tetogram: the selected text without markup, the string `copy()` would put on the
+        /// clipboard. Empty when nothing is selected.
+        @shadowable out property <string> selected-text { BuiltinFunction.StyledTextSelectedText }
         /// A callback that's invoked when a link in the text is clicked. The parameter contains the clicked link as a string.
         callback link-clicked(link: string);
         /// Tetogram: the address of the link under the mouse, the string `link-clicked` would get

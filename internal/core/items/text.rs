@@ -664,6 +664,29 @@ impl StyledTextItem {
         self.selection_range().is_some()
     }
 
+    /// Tetogram: the selection's ends as character offsets into the raw text, the smaller
+    /// first, for `selection-start` and `selection-end`; `(0, 0)` when nothing is selected.
+    pub fn selection_char_range(self: Pin<&Self>) -> (i32, i32) {
+        let Some(range) = self.selection_range() else {
+            return (0, 0);
+        };
+        let styled = self.text();
+        let text = crate::styled_text::get_raw_text(&styled);
+        let start = text[..range.start].chars().count();
+        let end = start + text[range].chars().count();
+        (start as i32, end as i32)
+    }
+
+    /// Tetogram: the selected text without markup, what `copy()` puts on the clipboard, for
+    /// `selected-text`; empty when nothing is selected.
+    pub fn selected_text(self: Pin<&Self>) -> SharedString {
+        let Some(range) = self.selection_range() else {
+            return SharedString::default();
+        };
+        let styled = self.text();
+        SharedString::from(&crate::styled_text::get_raw_text(&styled)[range])
+    }
+
     /// The selection as a byte range into the raw text, ordered and clamped to the text;
     /// `None` when nothing is selected.
     fn selection_range(self: Pin<&Self>) -> Option<core::ops::Range<usize>> {

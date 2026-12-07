@@ -50,6 +50,7 @@ This is a fork of [Slint](https://github.com/slint-ui/slint) used by
 - `feat(core): Flickable wheel and touchpad scrolling as Telegram Desktop (a wheel step moves at once, Ctrl/Shift with the wheel scroll by pages, a touchpad fling decays as v0·e^(−4t) from the last 150 ms of the gesture)`
 - `feat(winit): touchpad scroll deltas ×2.5 on Wayland, as Telegram Desktop's kMagicScrollMultiplier`
 - `feat(core): StyledText hovered-url — the link under the mouse (the address link-clicked would get; set by moves and presses of any button, empty elsewhere and once the mouse leaves)`
+- `feat(core): StyledText selection-start/-end and selected-text (the selection in characters of the text without markup, and the string copy() would put on the clipboard; 0/0 and empty without a selection)`
 
 ## winit 0.31
 

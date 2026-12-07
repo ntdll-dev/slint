@@ -151,6 +151,10 @@ fn builtin_function_cost(function: &BuiltinFunction) -> isize {
         BuiltinFunction::HasSelection
         | BuiltinFunction::StyledTextHasSelection
         | BuiltinFunction::ContextMenuIsOpen => PROPERTY_ACCESS_COST,
+        // They count the characters of the text, and the selected text is a new string.
+        BuiltinFunction::StyledTextSelectionStart
+        | BuiltinFunction::StyledTextSelectionEnd
+        | BuiltinFunction::StyledTextSelectedText => ALLOC_COST,
         BuiltinFunction::ItemFontMetrics => PROPERTY_ACCESS_COST,
         BuiltinFunction::StringToFloat => 50,
         BuiltinFunction::StringIsFloat => 50,

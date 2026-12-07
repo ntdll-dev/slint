@@ -134,6 +134,15 @@ macro_rules! for_each_builtin_function {
             StyledTextHasSelection: pure fn styled_text_has_selection(styled_text: ItemArg<StyledTextItem> => ElementReference) -> bool {
                 styled_text.item.has_selection()
             }
+            StyledTextSelectionStart: pure fn styled_text_selection_start(styled_text: ItemArg<StyledTextItem> => ElementReference) -> i32 {
+                styled_text.item.selection_char_range().0
+            }
+            StyledTextSelectionEnd: pure fn styled_text_selection_end(styled_text: ItemArg<StyledTextItem> => ElementReference) -> i32 {
+                styled_text.item.selection_char_range().1
+            }
+            StyledTextSelectedText: pure fn styled_text_selected_text(styled_text: ItemArg<StyledTextItem> => ElementReference) -> SharedString {
+                styled_text.item.selected_text()
+            }
             ItemFontMetrics: pure fn item_font_metrics(element: ItemRc => ElementReference) -> FontMetrics {
                 with_window_adapter(&element, |w| crate::items::text_item_font_metrics(w, &element))
             }

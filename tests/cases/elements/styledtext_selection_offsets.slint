@@ -1,0 +1,94 @@
+// Copyright © SixtyFPS GmbH <info@slint.dev>
+// SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-Slint-Royalty-free-2.0 OR LicenseRef-Slint-Software-3.0
+
+// Tetogram: `selection-start`, `selection-end` and `selected-text` of a `StyledText` follow its
+// selection, in characters of the text without markup.
+export component TestCase inherits Window {
+    width: 400px;
+    height: 200px;
+
+    st := StyledText {
+        x: 0;
+        y: 0;
+        width: 400px;
+        height: 100px;
+        selectable: true;
+        text: root.st-text;
+    }
+
+    in-out property <styled-text> st-text: @markdown("Привет **мир**\n\nи ещё");
+    out property <int> start: st.selection-start;
+    out property <int> end: st.selection-end;
+    out property <string> selected: st.selected-text;
+    out property <bool> test: start == 0 && end == 0 && selected == "" && !st.has-selection;
+
+    public function set-selection-offsets(anchor: int, focus: int) {
+        st.set-selection-offsets(anchor, focus);
+    }
+
+    public function select-all() {
+        st.select-all();
+    }
+
+    public function clear-selection() {
+        st.clear-selection();
+    }
+
+    public function set-short-text() {
+        st-text = @markdown("При");
+    }
+
+    public function reset-text() {
+        st-text = @markdown("Привет **мир**\n\nи ещё");
+    }
+}
+
+/*
+```rust
+use slint::{platform::WindowEvent, platform::PointerEventButton, LogicalPosition};
+
+let instance = TestCase::new().unwrap();
+assert!(instance.get_test());
+let state = || (instance.get_start(), instance.get_end(), instance.get_selected());
+
+// The offsets passed are UTF-8 bytes; the properties count characters.
+// "Привет" is 12 bytes, 6 characters.
+instance.invoke_set_selection_offsets(0, 12);
+assert_eq!(state(), (0, 6, "Привет".into()));
+// Backwards: the start is still the smaller end. "мир" is bytes 13..19.
+instance.invoke_set_selection_offsets(19, 13);
+assert_eq!(state(), (7, 10, "мир".into()));
+// The line break between paragraphs is one character.
+instance.invoke_select_all();
+assert_eq!(state(), (0, 16, "Привет мир\nи ещё".into()));
+// A new text clamps the selection.
+instance.invoke_set_short_text();
+assert_eq!(state(), (0, 3, "При".into()));
+instance.invoke_reset_text();
+instance.invoke_clear_selection();
+assert_eq!(state(), (0, 0, "".into()));
+
+// A drag across the first line selects its paragraph.
+let moved = |x, y| instance.window().dispatch_event(WindowEvent::PointerMoved { position: LogicalPosition::new(x, y) });
+let pressed = |x, y| instance.window().dispatch_event(WindowEvent::PointerPressed { position: LogicalPosition::new(x, y), button: PointerEventButton::Left });
+let released = |x, y| instance.window().dispatch_event(WindowEvent::PointerReleased { position: LogicalPosition::new(x, y), button: PointerEventButton::Left });
+pressed(2.0, 10.0);
+moved(395.0, 10.0);
+assert_eq!(state(), (0, 10, "Привет мир".into()));
+released(395.0, 10.0);
+assert_eq!(state(), (0, 10, "Привет мир".into()));
+
+// From the end of the line back into it: a part of the line, start before end.
+slint_testing::mock_elapsed_time(1000);
+pressed(395.0, 10.0);
+moved(30.0, 10.0);
+released(30.0, 10.0);
+let (start, end, selected) = state();
+assert!(0 < start && start < end && end == 10, "{start}..{end}");
+assert!("Привет мир".ends_with(selected.as_str()) && !selected.is_empty(), "{selected}");
+assert_eq!(selected.chars().count() as i32, end - start);
+
+instance.invoke_clear_selection();
+assert_eq!(state(), (0, 0, "".into()));
+```
+*/
