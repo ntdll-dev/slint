@@ -1,0 +1,85 @@
+// Copyright © SixtyFPS GmbH <info@slint.dev>
+// SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-Slint-Royalty-free-2.0 OR LicenseRef-Slint-Software-3.0
+
+// A small DragArea (a handle) starts the drag even when the first move after the press
+// already lands outside of it: the press grabs the mouse.
+
+export global Api {
+    pure callback make-data() -> data-transfer;
+    pure callback read-data(data-transfer) -> string;
+}
+
+export component TestCase inherits Window {
+    pure callback make-data <=> Api.make-data;
+    pure callback read-data <=> Api.read-data;
+    width: 200px;
+    height: 200px;
+    in-out property <string> result;
+    out property <bool> dragging <=> handle.dragging;
+    out property <int> under-clicks;
+
+    // Below the handle: must not see a click for a press on the handle.
+    TouchArea {
+        clicked => { root.under-clicks += 1; }
+    }
+    handle := DragArea {
+        x: 160px;
+        y: 10px;
+        width: 30px;
+        height: 16px;
+        allow-copy: true;
+        data: Api.make-data();
+    }
+    DropArea {
+        x: 0px;
+        y: 100px;
+        width: 100px;
+        height: 100px;
+        can-drop(event) => { DragAction.copy }
+        dropped(event) => {
+            result += Api.read-data(event.data) + ";";
+            return DragAction.copy;
+        }
+    }
+}
+
+/*
+```rust
+use slint::{platform::WindowEvent, LogicalPosition, platform::PointerEventButton};
+
+let instance = TestCase::new().unwrap();
+instance.on_make_data(|| slint::SharedString::from("handle").into());
+instance.on_read_data(|data| data.plain_text().unwrap_or_default());
+
+// Press on the handle, then one big step straight into the DropArea.
+instance.window().dispatch_event(WindowEvent::PointerMoved { position: LogicalPosition::new(175.0, 18.0) });
+instance.window().dispatch_event(WindowEvent::PointerPressed { position: LogicalPosition::new(175.0, 18.0), button: PointerEventButton::Left });
+slint_testing::mock_elapsed_time(20);
+instance.window().dispatch_event(WindowEvent::PointerMoved { position: LogicalPosition::new(120.0, 60.0) });
+slint_testing::mock_elapsed_time(20);
+assert!(instance.get_dragging(), "the drag started outside of the handle");
+instance.window().dispatch_event(WindowEvent::PointerMoved { position: LogicalPosition::new(50.0, 150.0) });
+slint_testing::mock_elapsed_time(20);
+instance.window().dispatch_event(WindowEvent::PointerReleased { position: LogicalPosition::new(50.0, 150.0), button: PointerEventButton::Left });
+slint_testing::mock_elapsed_time(20);
+assert_eq!(instance.get_result(), "handle;");
+assert!(!instance.get_dragging());
+assert_eq!(instance.get_under_clicks(), 0);
+
+// A click on the handle (no move) is not a drag and does not click what is under it.
+instance.window().dispatch_event(WindowEvent::PointerMoved { position: LogicalPosition::new(175.0, 18.0) });
+instance.window().dispatch_event(WindowEvent::PointerPressed { position: LogicalPosition::new(175.0, 18.0), button: PointerEventButton::Left });
+slint_testing::mock_elapsed_time(20);
+instance.window().dispatch_event(WindowEvent::PointerReleased { position: LogicalPosition::new(175.0, 18.0), button: PointerEventButton::Left });
+slint_testing::mock_elapsed_time(20);
+assert!(!instance.get_dragging());
+assert_eq!(instance.get_result(), "handle;");
+
+// After that click, a click elsewhere still reaches the TouchArea.
+instance.window().dispatch_event(WindowEvent::PointerMoved { position: LogicalPosition::new(20.0, 20.0) });
+instance.window().dispatch_event(WindowEvent::PointerPressed { position: LogicalPosition::new(20.0, 20.0), button: PointerEventButton::Left });
+instance.window().dispatch_event(WindowEvent::PointerReleased { position: LogicalPosition::new(20.0, 20.0), button: PointerEventButton::Left });
+slint_testing::mock_elapsed_time(20);
+assert_eq!(instance.get_under_clicks(), 1);
+```
+*/

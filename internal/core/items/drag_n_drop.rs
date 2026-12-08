@@ -159,6 +159,12 @@ impl Item for DragArea {
         _: &mut MouseCursorInner,
     ) -> InputEventResult {
         match event {
+            // Grab the mouse: the moves after the press reach this item even once the pointer
+            // has left its area, so a small DragArea (a handle, a label) still starts a drag
+            // when the first move after the press already lands outside of it.
+            MouseEvent::Pressed { button: PointerEventButton::Left, .. } if self.pressed.get() => {
+                InputEventResult::GrabMouse
+            }
             MouseEvent::Pressed { .. } => InputEventResult::EventAccepted,
             MouseEvent::Exit => {
                 self.cancel();
@@ -181,7 +187,8 @@ impl Item for DragArea {
                     self.pressed.set(false);
                     InputEventResult::StartDrag
                 } else {
-                    InputEventResult::EventAccepted
+                    // Keep the grab until the threshold is crossed or the button is released.
+                    InputEventResult::GrabMouse
                 }
             }
             MouseEvent::Wheel { .. } => InputEventResult::EventIgnored,
