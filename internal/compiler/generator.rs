@@ -30,6 +30,8 @@ pub mod rust;
 pub mod rust_code_formatter;
 #[cfg(feature = "rust")]
 pub mod rust_live_preview;
+#[cfg(feature = "rust")]
+mod rust_partition;
 #[cfg(feature = "slint-sc")]
 pub mod slint_sc;
 

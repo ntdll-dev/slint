@@ -156,6 +156,42 @@ pub enum ComponentSelection {
     AllExported,
 }
 
+/// How the generated Rust code is split over several crates, so that each crate is compiled by
+/// its own rustc (less memory each, built in parallel). Every crate compiles the same `.slint`
+/// sources with the same configuration but `current`, and generates only its part.
+///
+/// The first part holds the types, globals, resources, translations and the sub-components that
+/// several parts share; the last one holds the public components and what only they use.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[cfg(feature = "std")]
+pub struct RustPartition {
+    /// The parts in build order.
+    pub parts: Vec<RustPart>,
+    /// Index in `parts` of the crate being generated.
+    pub current: usize,
+}
+
+/// One crate of a [`RustPartition`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[cfg(feature = "std")]
+pub struct RustPart {
+    /// The name of the crate in Rust paths, like `my_app_ui_base`.
+    pub crate_name: String,
+    /// The components this part is built around, by their name in `.slint`.
+    ///
+    /// A component goes to the part that names it, or that has the file it's declared in in
+    /// [`Self::paths`], when all the parts that use it may use that part. Any other component
+    /// goes to the part of its users, or, if it has users in several parts, to the latest part
+    /// they all may use.
+    pub components: Vec<String>,
+    /// Files and directories whose components this part is built around (see
+    /// [`Self::components`]), as absolute paths.
+    pub paths: Vec<std::path::PathBuf>,
+    /// Indexes of the earlier parts whose sub-components this part may use, besides the first.
+    /// The last part may use all of them.
+    pub uses: Vec<usize>,
+}
+
 /// Type alias for the callback to open files mentioned in `import` statements
 ///
 /// This is a dyn-compatible version of:
@@ -273,6 +309,9 @@ pub struct CompilerConfiguration {
 
     /// Specify the Rust module to place the generated code in.
     pub rust_module: Option<String>,
+
+    /// Split the generated Rust code over several crates (see [`RustPartition`]).
+    pub rust_partition: Option<RustPartition>,
 
     /// The project directory that a tool was given as input.
     /// Generated Python code loads it at run time so that run time applies the same project file.
@@ -416,6 +455,7 @@ impl CompilerConfiguration {
                 .map(|x| x.into()),
             library_name: None,
             rust_module: None,
+            rust_partition: None,
             input_project_directory: None,
             #[cfg(feature = "slint-sc")]
             slint_sc,

@@ -273,6 +273,12 @@ pub fn generate(
         parse_rust_module(module)?;
     }
     if std::env::var("SLINT_LIVE_PREVIEW").is_ok() {
+        // The live preview interprets the whole document: the last part generates it all.
+        if let Some(partition) = &compiler_config.rust_partition
+            && partition.current + 1 != partition.parts.len()
+        {
+            return Ok(Default::default());
+        }
         return super::rust_live_preview::generate(doc, compiler_config);
     }
 
@@ -305,24 +311,44 @@ pub fn generate(
         return Ok(Default::default());
     }
 
-    let inner_module = generate_types(&doc.used_types.borrow().structs_and_enums, &llr);
+    // With a partition, this crate generates only its part, see `rust_partition`.
+    let plan = compiler_config
+        .rust_partition
+        .as_ref()
+        .map(|partition| super::rust_partition::PartitionPlan::new(&llr, doc, partition))
+        .transpose()
+        .map_err(std::io::Error::other)?;
+    let first_part = plan.as_ref().is_none_or(|plan| plan.is_first());
+    let last_part = plan.as_ref().is_none_or(|plan| plan.is_last());
+    // The items other parts reach are public.
+    let part_vis = plan.is_some().then(|| quote!(pub));
+
+    let inner_module =
+        first_part.then(|| generate_types(&doc.used_types.borrow().structs_and_enums, &llr));
 
     // Each sub-component in its own module: rustc doesn't split a module into several codegen
     // units, so with incremental compilation one change would rebuild all of them.
     let sub_compos = llr
         .used_sub_components
         .iter()
+        .filter(|sub_compo| plan.as_ref().is_none_or(|plan| plan.generates(**sub_compo)))
         .map(|sub_compo| {
             let module = format_ident!("sc_{}", ident(&llr.sub_components[*sub_compo].name));
             let code = generate_sub_component(*sub_compo, &llr, None, None, None);
-            quote!(mod #module { use super::*; #code } use #module::*;)
+            quote!(pub mod #module { use super::*; #code } pub use #module::*;)
         })
         .collect::<Vec<_>>();
-    let public_components =
-        llr.public_components.iter().map(|p| generate_public_component(p, &llr, compiler_config));
+    let public_components = llr
+        .public_components
+        .iter()
+        .filter(|_| last_part)
+        .map(|p| generate_public_component(p, &llr, compiler_config));
 
-    let popup_menu =
-        llr.popup_menu.as_ref().map(|p| generate_item_tree(&p.item_tree, &llr, None, None, true));
+    let popup_menu = llr
+        .popup_menu
+        .as_ref()
+        .filter(|_| first_part)
+        .map(|p| generate_item_tree(&p.item_tree, &llr, None, None, true));
 
     let mut global_exports = Vec::<TokenStream>::new();
     if let Some(library_name) = &compiler_config.library_name {
@@ -330,22 +356,31 @@ pub fn generate(
         let ident = format_ident!("{}SharedGlobals", library_name);
         global_exports.push(quote!(SharedGlobals as #ident));
     }
-    let globals =
-        llr.globals.iter_enumerated().filter(|(_, glob)| glob.must_generate()).map(
-            |(idx, glob)| generate_global(idx, glob, &llr, compiler_config, &mut global_exports),
-        );
+    let globals = llr
+        .globals
+        .iter_enumerated()
+        .filter(|(_, glob)| first_part && glob.must_generate())
+        .map(|(idx, glob)| {
+            generate_global(idx, glob, &llr, compiler_config, &mut global_exports, plan.is_none())
+        })
+        .collect::<Vec<_>>();
+    // The getters of the globals from the public components (`slint::Global`) are implemented
+    // where the public components are: by the last part of a partition.
     let library_globals_getters = llr
         .globals
         .iter_enumerated()
-        .filter(|(_, glob)| glob.from_library)
+        .filter(|(_, glob)| {
+            last_part
+                && (glob.from_library || (plan.is_some() && glob.must_generate() && glob.exported))
+        })
         .map(|(_idx, glob)| generate_global_getters(glob, &llr));
-    let shared_globals = generate_shared_globals(doc, &llr, compiler_config);
+    let shared_globals = first_part.then(|| generate_shared_globals(doc, &llr, compiler_config));
     let globals_ids = llr.globals.iter().filter(|glob| glob.exported).flat_map(|glob| {
         std::iter::once(ident(&glob.name)).chain(glob.aliases.iter().map(|x| ident(x)))
     });
     let compo_ids = llr.public_components.iter().map(|c| ident(&c.name));
 
-    let resource_symbols = generate_resources(doc);
+    let resource_symbols = if first_part { generate_resources(doc, &part_vis) } else { Vec::new() };
     // The inner module was meant to be internal private, but projects have been reaching into it
     // so we can't change the name of this module
     let generated_mod = doc
@@ -358,11 +393,46 @@ pub fn generate(
     #[cfg(not(feature = "bundle-translations"))]
     let translations = quote!();
     #[cfg(feature = "bundle-translations")]
-    let translations = llr.translations.as_ref().map(|t| generate_translations(t, &llr));
+    let translations = llr
+        .translations
+        .as_ref()
+        .filter(|_| first_part)
+        .map(|t| generate_translations(t, &llr, &part_vis));
+
+    // A part reaches the items of the earlier parts it uses through glob imports, and checks
+    // that they were generated from the same sources.
+    let part_items = plan.as_ref().map(|plan| {
+        let fingerprint = plan.fingerprint;
+        let imports = plan.imports.iter().map(|crate_name| {
+            let crate_name = ident(crate_name);
+            let message = format!(
+                "the parts of the generated Slint code in {crate_name} and in this crate were generated from different sources or with a different configuration"
+            );
+            quote!(
+                pub use ::#crate_name::#generated_mod::*;
+                const _: () = ::core::assert!(::#crate_name::#generated_mod::SLINT_PARTITION_FINGERPRINT == #fingerprint, #message);
+            )
+        });
+        quote!(
+            #(#imports)*
+            pub const SLINT_PARTITION_FINGERPRINT: u64 = #fingerprint;
+        )
+    });
+    let generated_mod_vis = plan.is_some().then(|| quote!(#[doc(hidden)] pub));
+    let public_exports = last_part.then(|| {
+        quote!(
+            #[allow(unused_imports)]
+            pub use #generated_mod::{#(#compo_ids,)* #(#type_reexports,)* #(#globals_ids,)* #(#global_exports,)*};
+            #(#deprecated_type_exports)*
+            #[allow(unused_imports)]
+            pub use slint::{ComponentHandle as _, Global as _, ModelExt as _};
+        )
+    });
 
     Ok(quote! {
-        mod #generated_mod {
+        #generated_mod_vis mod #generated_mod {
             #module_header
+            #part_items
             #(#library_imports)*
             #inner_module
             #(#globals)*
@@ -374,11 +444,7 @@ pub fn generate(
             #(#resource_symbols)*
             #translations
         }
-        #[allow(unused_imports)]
-        pub use #generated_mod::{#(#compo_ids,)* #(#type_reexports,)* #(#globals_ids,)* #(#global_exports,)*};
-        #(#deprecated_type_exports)*
-        #[allow(unused_imports)]
-        pub use slint::{ComponentHandle as _, Global as _, ModelExt as _};
+        #public_exports
     })
 }
 
@@ -695,7 +761,14 @@ fn generate_shared_globals(
             quote!( #shared_globals_var_name.#global_name )
         })
         .collect::<Vec<_>>();
-    let pub_token = if compiler_config.library_name.is_some() { quote!(pub) } else { quote!() };
+    let pub_token =
+        if compiler_config.library_name.is_some() || compiler_config.rust_partition.is_some() {
+            quote!(pub)
+        } else {
+            quote!()
+        };
+    // The members the generated code uses, from other crates with a partition.
+    let part_vis = compiler_config.rust_partition.is_some().then(|| quote!(pub));
 
     let new_with_existing_window_enabled = compiler_config
         .experimental_features
@@ -728,7 +801,7 @@ fn generate_shared_globals(
     let optional_window_adapter_helpers = needs_window_adapter.then(|| {
         quote!(
             #[cfg(#new_with_existing_window_enabled)]
-            fn create_window_from_existing(&self, window: &slint::Window) -> sp::Result<(), slint::PlatformError> {
+            #part_vis fn create_window_from_existing(&self, window: &slint::Window) -> sp::Result<(), slint::PlatformError> {
                 let adapter = sp::WindowInner::from_pub(window).window_adapter();
                 let root_rc = self.root_item_tree_weak.upgrade().unwrap();
                 sp::WindowInner::from_pub(adapter.window()).set_component(&root_rc);
@@ -737,7 +810,7 @@ fn generate_shared_globals(
                 sp::Ok(())
             }
 
-            fn maybe_window_adapter_impl(&self) -> sp::Option<sp::Rc<dyn sp::WindowAdapter>> {
+            #part_vis fn maybe_window_adapter_impl(&self) -> sp::Option<sp::Rc<dyn sp::WindowAdapter>> {
                 self.window_adapter.get().cloned()
             }
         )
@@ -747,9 +820,9 @@ fn generate_shared_globals(
         pub struct SharedGlobals {
             #(#pub_token #global_names : ::core::pin::Pin<sp::Rc<#global_types>>,)*
             #(#pub_token #from_library_global_names : ::core::pin::Pin<sp::Rc<#from_library_global_types>>,)*
-            window_adapter : sp::OnceCell<sp::WindowAdapterRc>,
-            context : sp::SlintContext,
-            root_item_tree_weak : sp::VWeak<sp::ItemTreeVTable>,
+            #part_vis window_adapter : sp::OnceCell<sp::WindowAdapterRc>,
+            #part_vis context : sp::SlintContext,
+            #part_vis root_item_tree_weak : sp::VWeak<sp::ItemTreeVTable>,
             #(
             #library_shared_globals_names : sp::Rc<#library_shared_globals_types>,)*
         }
@@ -787,7 +860,7 @@ fn generate_shared_globals(
                 })
             }
 
-            fn window_adapter_impl(&self) -> sp::Rc<dyn sp::WindowAdapter> {
+            #part_vis fn window_adapter_impl(&self) -> sp::Rc<dyn sp::WindowAdapter> {
                 sp::Rc::clone(self.window_adapter_ref().unwrap())
             }
 
@@ -795,11 +868,11 @@ fn generate_shared_globals(
                 &self.context
             }
 
-            fn scale_factor(&self) -> f32 {
+            #part_vis fn scale_factor(&self) -> f32 {
                 self.window_adapter_ref().unwrap().window().scale_factor()
             }
 
-            fn window_adapter_ref(&self) -> sp::Result<&sp::Rc<dyn sp::WindowAdapter>, slint::PlatformError>
+            #part_vis fn window_adapter_ref(&self) -> sp::Result<&sp::Rc<dyn sp::WindowAdapter>, slint::PlatformError>
             {
                 self.window_adapter.get_or_try_init(|| {
                     let adapter = self.context.create_window_adapter()?;
@@ -2068,10 +2141,10 @@ fn generate_sub_component_body(
     let pinned_drop = is_item_tree_root && root.needs_window_adapter();
     let pin_macro = if pinned_drop { quote!(#[pin_drop]) } else { quote!(#[pin]) };
 
-    let vis = if is_item_tree_root { quote!() } else { quote!(pub(super)) };
+    let vis = if is_item_tree_root { quote!() } else { quote!(pub) };
     let user_init_fn = (is_item_tree_root || component.needs_user_init(root)).then(|| {
         quote!(
-            pub(super) fn user_init(self_rc: sp::VRcMapped<sp::ItemTreeVTable, Self>) {
+            pub fn user_init(self_rc: sp::VRcMapped<sp::ItemTreeVTable, Self>) {
                 let _self = self_rc.as_pin_ref();
                 #(#user_init_code)*
             }
@@ -2120,7 +2193,7 @@ fn generate_sub_component_body(
     let has_repeaters = component.has_repeaters(root);
     let visit_dynamic_children_fn = has_repeaters.then(|| {
         quote!(
-            pub(super) fn visit_dynamic_children(
+            pub fn visit_dynamic_children(
                 self: ::core::pin::Pin<&Self>,
                 dyn_index: u32,
                 order: sp::TraversalOrder,
@@ -2195,7 +2268,7 @@ fn generate_sub_component_body(
     };
     let element_infos_fn = component.has_element_infos(root).then(|| {
         quote!(
-            pub(super) fn item_element_infos(self: ::core::pin::Pin<&Self>, index: u32) -> sp::Option<sp::SharedString> {
+            pub fn item_element_infos(self: ::core::pin::Pin<&Self>, index: u32) -> sp::Option<sp::SharedString> {
                 let _self = self;
                 match index {
                     #(#item_element_infos_branch)*
@@ -2206,7 +2279,7 @@ fn generate_sub_component_body(
     });
     let testable_properties_fns = component.has_testable_properties(root).then(|| {
         quote!(
-            pub(super) fn element_testable_properties(self: ::core::pin::Pin<&Self>, index: u32) -> sp::Option<sp::SharedString> {
+            pub fn element_testable_properties(self: ::core::pin::Pin<&Self>, index: u32) -> sp::Option<sp::SharedString> {
                 #![allow(unused)]
                 let _self = self;
                 match index {
@@ -2215,7 +2288,7 @@ fn generate_sub_component_body(
                 }
             }
 
-            pub(super) fn element_testable_property_value(self: ::core::pin::Pin<&Self>, index: u32, property_name: &str) -> sp::Option<sp::SharedString> {
+            pub fn element_testable_property_value(self: ::core::pin::Pin<&Self>, index: u32, property_name: &str) -> sp::Option<sp::SharedString> {
                 #![allow(unused, unreachable_patterns)]
                 let _self = self;
                 match index {
@@ -2232,34 +2305,34 @@ fn generate_sub_component_body(
         #[repr(C)]
         #pin_macro
         pub struct #inner_component_id {
-            #(pub(super) #item_names : sp::#item_types,)*
-            #(pub(super) #sub_component_names : #sub_component_types,)*
-            #(pub(super) #popup_id_names : ::core::cell::Cell<sp::Option<::core::num::NonZeroU32>>,)*
-            #(pub(super) #declared_property_vars : sp::Property<#declared_property_types>,)*
-            #(pub(super) #declared_callbacks : sp::Callback<(#(#declared_callbacks_types,)*), #declared_callbacks_ret>,)*
-            #(pub(super) #callback_tracker_names : sp::Property<()>,)*
-            #(pub(super) #repeated_element_components,)*
-            #(pub(super) #change_tracker_names : sp::ChangeTracker,)*
-            #(pub(super) #timer_names : sp::Timer,)*
-            pub(super) self_weak : sp::OnceCell<sp::VWeakMapped<sp::ItemTreeVTable, #inner_component_id>>,
-            #(pub(super) parent : #parent_component_type,)*
-            pub(super) globals: sp::OnceCell<sp::Rc<SharedGlobals>>,
-            pub(super) tree_index: ::core::cell::Cell<u32>,
-            pub(super) tree_index_of_first_child: ::core::cell::Cell<u32>,
+            #(pub #item_names : sp::#item_types,)*
+            #(pub #sub_component_names : #sub_component_types,)*
+            #(pub #popup_id_names : ::core::cell::Cell<sp::Option<::core::num::NonZeroU32>>,)*
+            #(pub #declared_property_vars : sp::Property<#declared_property_types>,)*
+            #(pub #declared_callbacks : sp::Callback<(#(#declared_callbacks_types,)*), #declared_callbacks_ret>,)*
+            #(pub #callback_tracker_names : sp::Property<()>,)*
+            #(pub #repeated_element_components,)*
+            #(pub #change_tracker_names : sp::ChangeTracker,)*
+            #(pub #timer_names : sp::Timer,)*
+            pub self_weak : sp::OnceCell<sp::VWeakMapped<sp::ItemTreeVTable, #inner_component_id>>,
+            #(pub parent : #parent_component_type,)*
+            pub globals: sp::OnceCell<sp::Rc<SharedGlobals>>,
+            pub tree_index: ::core::cell::Cell<u32>,
+            pub tree_index_of_first_child: ::core::cell::Cell<u32>,
         }
 
         impl #inner_component_id {
             // Shorthands used by the generated expression code: these accesses are
             // emitted many times, so keep the call sites as small as possible.
-            pub(super) fn globals(&self) -> &sp::Rc<SharedGlobals> {
+            pub fn globals(&self) -> &sp::Rc<SharedGlobals> {
                 self.globals.get().unwrap()
             }
 
-            pub(super) fn origin_rc(&self) -> sp::ItemTreeRc {
+            pub fn origin_rc(&self) -> sp::ItemTreeRc {
                 sp::VRcMapped::origin(&self.self_weak.get().unwrap().upgrade().unwrap())
             }
 
-            pub(super) fn init(self_rc: sp::VRcMapped<sp::ItemTreeVTable, Self>,
+            pub fn init(self_rc: sp::VRcMapped<sp::ItemTreeVTable, Self>,
                     globals : sp::Rc<SharedGlobals>,
                     tree_index: u32, tree_index_of_first_child: u32)
                 -> ::core::result::Result<(), slint::PlatformError>
@@ -2339,12 +2412,15 @@ fn generate_functions(functions: &[llr::Function], ctx: &EvaluationContext) -> V
         .collect()
 }
 
+/// `with_getters`: implement `slint::Global` for the public components here (a partitioned
+/// build implements it in the part that has the public components).
 fn generate_global(
     global_idx: llr::GlobalIdx,
     global: &llr::GlobalComponent,
     root: &llr::CompilationUnit,
     compiler_config: &CompilerConfiguration,
     global_exports: &mut Vec<TokenStream>,
+    with_getters: bool,
 ) -> TokenStream {
     let mut declared_property_vars = Vec::new();
     let mut declared_property_types = Vec::new();
@@ -2444,6 +2520,8 @@ fn generate_global(
     let pub_token = if compiler_config.library_name.is_some() && !global.is_builtin {
         global_exports.push(quote! (#inner_component_id));
         quote!(pub)
+    } else if compiler_config.rust_partition.is_some() {
+        quote!(pub)
     } else {
         quote!()
     };
@@ -2456,7 +2534,7 @@ fn generate_global(
             &ctx,
         );
         let aliases = global.aliases.iter().map(|name| ident(name));
-        let getters = generate_global_getters(global, root);
+        let getters = with_getters.then(|| generate_global_getters(global, root));
 
         let strong_handle_impl = quote!(
             impl slint::StrongHandle for #public_component_id<'static> {
@@ -2493,19 +2571,19 @@ fn generate_global(
                 #(#pub_token  #declared_callbacks: sp::Callback<(#(#declared_callbacks_types,)*), #declared_callbacks_ret>,)*
                 #(#pub_token  #callback_tracker_names : sp::Property<()>,)*
                 #(#pub_token  #change_tracker_names : sp::ChangeTracker,)*
-                globals : sp::OnceCell<sp::Weak<SharedGlobals>>,
+                #pub_token globals : sp::OnceCell<sp::Weak<SharedGlobals>>,
             }
 
             impl #inner_component_id {
                 // Shorthand used by the generated expression code: the member access is
                 // emitted for every global property access, so keep it as small as possible.
-                fn globals(&self) -> sp::Rc<SharedGlobals> {
+                #pub_token fn globals(&self) -> sp::Rc<SharedGlobals> {
                     self.globals.get().unwrap().upgrade().unwrap()
                 }
-                fn new() -> ::core::pin::Pin<sp::Rc<Self>> {
+                #pub_token fn new() -> ::core::pin::Pin<sp::Rc<Self>> {
                     sp::Rc::pin(Self::default())
                 }
-                fn init(self: ::core::pin::Pin<sp::Rc<Self>>, globals: &sp::Rc<SharedGlobals>) {
+                #pub_token fn init(self: ::core::pin::Pin<sp::Rc<Self>>, globals: &sp::Rc<SharedGlobals>) {
                     let _ = self.globals.set(sp::Rc::downgrade(globals));
                     let self_rc = self;
                     let _self = self_rc.as_ref();
@@ -2933,16 +3011,16 @@ fn generate_item_tree_body(
 
     let item_tree_body = quote!(
         impl #inner_component_id {
-            pub(super) fn new(#(parent: #parent_component_type,)* #globals_arg #context_arg) -> ::core::result::Result<sp::VRc<sp::ItemTreeVTable, Self>, slint::PlatformError> {
+            pub fn new(#(parent: #parent_component_type,)* #globals_arg #context_arg) -> ::core::result::Result<sp::VRc<sp::ItemTreeVTable, Self>, slint::PlatformError> {
                 #new_body
             }
 
-            pub(super) fn item_tree() -> &'static [sp::ItemTreeNode] {
+            pub fn item_tree() -> &'static [sp::ItemTreeNode] {
                 const ITEM_TREE : [sp::ItemTreeNode; #item_tree_array_len] = [#(#item_tree_array),*];
                 &ITEM_TREE
             }
 
-            pub(super) fn item_array() -> &'static [sp::VOffset<Self, sp::ItemVTable, sp::AllowPin>] {
+            pub fn item_array() -> &'static [sp::VOffset<Self, sp::ItemVTable, sp::AllowPin>] {
                 const ITEM_ARRAY : [sp::VOffset<#inner_component_id, sp::ItemVTable, sp::AllowPin>; #item_array_len]
                     = [#(#item_array),*];
                 &ITEM_ARRAY
@@ -6177,7 +6255,8 @@ fn embedded_file_tokens(path: &SourcePath) -> TokenStream {
     }
 }
 
-fn generate_resources(doc: &Document) -> Vec<TokenStream> {
+/// `vis`: the visibility of the statics (other crates of a partition use them).
+fn generate_resources(doc: &Document, vis: &Option<TokenStream>) -> Vec<TokenStream> {
     #[cfg(feature = "renderer-software")]
     let link_section = std::env::var("SLINT_ASSET_SECTION")
         .ok()
@@ -6200,11 +6279,11 @@ fn generate_resources(doc: &Document) -> Vec<TokenStream> {
                 },
                 crate::embedded_resources::EmbeddedResourcesKind::FileData => {
                     let data = embedded_file_tokens(er.path.as_ref().unwrap());
-                    quote!(static #symbol: &'static [u8] = #data;)
+                    quote!(#vis static #symbol: &'static [u8] = #data;)
                 }
                 crate::embedded_resources::EmbeddedResourcesKind::DataUriPayload(bytes, _) => {
                     let bytes = proc_macro2::Literal::byte_string(bytes);
-                    quote!(static #symbol: &'static [u8] = #bytes;)
+                    quote!(#vis static #symbol: &'static [u8] = #bytes;)
                 }
                 #[cfg(feature = "renderer-software")]
                 crate::embedded_resources::EmbeddedResourcesKind::TextureData(crate::embedded_resources::Texture {
@@ -6230,7 +6309,7 @@ fn generate_resources(doc: &Document) -> Vec<TokenStream> {
                         // (the second array is to ensure alignment)
                         static #symbol_data : ([u8; #data_size], [u32;0])= (*#data, []);
                         #link_section
-                        static #symbol: sp::StaticTextures = sp::StaticTextures{
+                        #vis static #symbol: sp::StaticTextures = sp::StaticTextures{
                             size: sp::IntSize::new(#width as _, #height as _),
                             original_size: sp::IntSize::new(#unscaled_width as _, #unscaled_height as _),
                             data: sp::Slice::from_slice(&#symbol_data.0),
@@ -6351,6 +6430,7 @@ fn compile_expression_to_value_no_parenthesis(
 fn generate_translations(
     translations: &crate::translations::Translations,
     compilation_unit: &llr::CompilationUnit,
+    vis: &Option<TokenStream>,
 ) -> TokenStream {
     let strings = translations.strings.iter().map(|strings| {
         let array = strings.iter().map(|s| match s.as_ref().map(SmolStr::as_str) {
@@ -6400,9 +6480,9 @@ fn generate_translations(
     });
 
     quote!(
-        const _SLINT_TRANSLATED_STRINGS: &[&[sp::Option<&str>]] = &[#(#strings),*];
-        const _SLINT_TRANSLATED_STRINGS_PLURALS: &[&[sp::Option<&[&str]>]] = &[#(#plurals),*];
-        const _SLINT_TRANSLATED_PLURAL_RULES: &[sp::Option<fn(i32) -> usize>] = &[#(#rules),*];
-        const _SLINT_BUNDLED_TRANSLATIONS: &[sp::TranslationsBundled] = &[#(#lang),*];
+        #vis const _SLINT_TRANSLATED_STRINGS: &[&[sp::Option<&str>]] = &[#(#strings),*];
+        #vis const _SLINT_TRANSLATED_STRINGS_PLURALS: &[&[sp::Option<&[&str]>]] = &[#(#plurals),*];
+        #vis const _SLINT_TRANSLATED_PLURAL_RULES: &[sp::Option<fn(i32) -> usize>] = &[#(#rules),*];
+        #vis const _SLINT_BUNDLED_TRANSLATIONS: &[sp::TranslationsBundled] = &[#(#lang),*];
     )
 }

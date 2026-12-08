@@ -55,6 +55,7 @@ This is a fork of [Slint](https://github.com/slint-ui/slint) used by
 - `perf(femtovg): frames drawn through a frame store (a texture holding the previous frame: the back buffer gets a copy of what it misses), scrolls move its pixels (SLINT_FEMTOVG_FRAME_STORE=0 turns it off)`
 - `fix(core): moved pixels repaint rows the content moved past (an AnchoredListView keeping its anchor while rows load above), edge pixels at fractional scales and layer subtrees count as drawn; FemtoVG draws whole after an untracked frame, without the store when the window is larger than a texture`
 - `fix(core): the drag image and the cursor a renderer draws stay over a scroll that moves pixels; FemtoVG doesn't take the change of a frame after an untracked one for what its back buffers miss`
+- `feat(compiler): split the generated Rust code over several crates (RustPartition: each crate compiles the same .slint and generates its part, the others through glob imports, an LLR fingerprint checked at compile time); slint-build writes the generated file only when it changed`
 
 ## winit 0.31
 
