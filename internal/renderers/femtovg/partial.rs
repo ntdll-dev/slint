@@ -244,6 +244,11 @@ pub fn frame_store_enabled_from_env() -> bool {
     )
 }
 
+/// Whether a texture of `width` × `height` fits in `max_size` pixels a side (the GPU's limit).
+pub fn fits_texture(width: u32, height: u32, max_size: usize) -> bool {
+    width as usize <= max_size && height as usize <= max_size
+}
+
 /// A texture that the frame store keeps.
 pub trait StoreTexture {
     fn image_id(&self) -> femtovg::ImageId;
@@ -310,11 +315,6 @@ impl<T: StoreTexture> FrameStore<T> {
             self.scratch = None;
             self.scratch = make(size.0, size.1).map(|texture| (texture, size));
         }
-    }
-
-    /// Whether [`Self::prepare_scratch`] made the scratch texture.
-    pub fn has_scratch(&self) -> bool {
-        self.scratch.is_some()
     }
 
     /// Moves the pixels of `shift` in `frame` (the store's texture). Returns `false` when it
@@ -526,5 +526,32 @@ mod tests {
         let far = DeviceRect { x: 500, y: 500, width: 10, height: 10 };
         assert_eq!(plan_passes(&[a, far]), vec![a, far]);
         assert!(plan_passes(&[]).is_empty());
+    }
+
+    struct FakeTexture(usize);
+    impl StoreTexture for FakeTexture {
+        fn image_id(&self) -> femtovg::ImageId {
+            unreachable!()
+        }
+    }
+
+    #[test]
+    fn frame_store_without_a_texture() {
+        // A window larger than the GPU's textures: no store, the frame is drawn into the window.
+        assert!(fits_texture(16384, 600, 16384));
+        assert!(!fits_texture(16385, 600, 16384));
+        assert!(!fits_texture(600, 20000, 16384));
+        let mut store = FrameStore::<FakeTexture>::default();
+        assert!(store.target_for(20000, 600, |_, _| None).is_none());
+        store.frame_drawn();
+        // It's tried again, and a store made later doesn't hold a frame yet.
+        let (texture, valid) =
+            store.target_for(20000, 600, |_, _| Some(Rc::new(FakeTexture(1)))).unwrap();
+        assert_eq!((texture.0, valid), (1, false));
+        store.frame_drawn();
+        assert!(store.target_for(20000, 600, |_, _| unreachable!()).unwrap().1);
+        // The scratch texture is made once for a size.
+        store.prepare_scratch(|_, _| Some(Rc::new(FakeTexture(2))));
+        store.prepare_scratch(|_, _| unreachable!());
     }
 }

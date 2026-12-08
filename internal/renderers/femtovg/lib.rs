@@ -155,6 +155,20 @@ impl<R: femtovg::Renderer + TextureImporter> partial::StoreTexture for images::T
     }
 }
 
+/// Tetogram: a texture of `width` × `height` for the frame store, or `None` when the GPU can't
+/// make one so large (the frame is drawn straight into the window then).
+fn store_texture<R: femtovg::Renderer + TextureImporter>(
+    canvas: &CanvasRc<R>,
+    width: u32,
+    height: u32,
+) -> Option<Rc<images::Texture<R>>> {
+    let max = femtovg::Renderer::max_texture_size(canvas.borrow().renderer());
+    if !partial::fits_texture(width, height, max) {
+        return None;
+    }
+    images::Texture::new_empty_on_gpu(canvas, width, height)
+}
+
 /// Use the FemtoVG renderer when implementing a custom Slint platform where you deliver events to
 /// Slint and want the scene to be rendered using OpenGL. The rendering is done using the [FemtoVG](https://github.com/femtovg/femtovg)
 /// library.
@@ -187,6 +201,9 @@ pub struct FemtoVGRenderer<B: GraphicsBackend> {
     /// [`partial::FrameStore`]. Frames repainted in part draw into it, and what changed (and
     /// what the back buffer misses) is copied to the window.
     frame_store: RefCell<partial::FrameStore<images::Texture<B::Renderer>>>,
+    /// Tetogram: the last frame was drawn without the partial renderer, whose cache doesn't
+    /// know it: the next frame is drawn whole through it.
+    untracked_frame: Cell<bool>,
     // Last field, so that it's dropped last and for example the OpenGL context exists and is current when destroying the FemtoVG canvas
     graphics_backend: B,
 }
@@ -215,6 +232,7 @@ impl<B: GraphicsBackend> FemtoVGRenderer<B> {
             partial_debug: partial::DebugMode::from_env(),
             frame_count: Cell::new(0),
             frame_store: Default::default(),
+            untracked_frame: Cell::new(false),
             graphics_backend,
         }
     }
@@ -321,7 +339,7 @@ impl<B: GraphicsBackend> FemtoVGRenderer<B> {
             (true, Some(canvas)) => self.frame_store.borrow_mut().target_for(
                 surface_size.width,
                 surface_size.height,
-                |w, h| images::Texture::new_empty_on_gpu(canvas, w, h),
+                |w, h| store_texture(canvas, w, h),
             ),
             _ => {
                 // A snapshot leaves the store alone.
@@ -477,7 +495,12 @@ impl<B: GraphicsBackend> FemtoVGRenderer<B> {
                     let mut partial_renderer = partial_state.create_partial_renderer(item_renderer);
 
                     // What the target misses besides this frame's change: the store nothing.
-                    let missed = if store_target.is_some() {
+                    // After a frame drawn without the partial renderer, its cache doesn't know
+                    // what's in the target (nor where a scroll left the content): all of it.
+                    let cache_knows_target = !self.untracked_frame.take();
+                    let missed = if !cache_knows_target {
+                        None
+                    } else if store_target.is_some() {
                         can_repaint_part.then(DirtyRegion::default)
                     } else {
                         can_repaint_part
@@ -485,11 +508,7 @@ impl<B: GraphicsBackend> FemtoVGRenderer<B> {
                             .flatten()
                     };
                     if store_target.is_some() && missed.is_some() {
-                        let mut store = self.frame_store.borrow_mut();
-                        store.prepare_scratch(|w, h| images::Texture::new_empty_on_gpu(&canvas, w, h));
-                        if store.has_scratch() {
-                            partial_renderer.enable_scroll_shift(scale_factor);
-                        }
+                        partial_renderer.enable_scroll_shift(scale_factor);
                     }
 
                     let logical_window_size = i_slint_core::lengths::logical_size_from_api(
@@ -579,11 +598,16 @@ impl<B: GraphicsBackend> FemtoVGRenderer<B> {
                         notify_before_rendering()?;
                         if let (Some(shift), Some((texture, _))) =
                             (partial_renderer.scroll_shift(), &store_target)
-                            && !self.frame_store.borrow().move_pixels(
-                                &mut canvas.borrow_mut(),
-                                texture,
-                                partial::device_shift(shift, scale_factor),
-                            )
+                            && !{
+                                // The scratch texture is made with the first scroll, and kept.
+                                let mut store = self.frame_store.borrow_mut();
+                                store.prepare_scratch(|w, h| store_texture(&canvas, w, h));
+                                store.move_pixels(
+                                    &mut canvas.borrow_mut(),
+                                    texture,
+                                    partial::device_shift(shift, scale_factor),
+                                )
+                            }
                         {
                             // Unexpected: draw all of it.
                             passes = vec![partial::DeviceRect {
@@ -629,6 +653,7 @@ impl<B: GraphicsBackend> FemtoVGRenderer<B> {
                         // doesn't know this one).
                         self.damage_history.borrow_mut().push(None);
                         history_pushed = true;
+                        self.untracked_frame.set(true);
                         if resized {
                             self.resize_tracking
                                 .set(self.resize_tracking.get().after_untracked_resize());

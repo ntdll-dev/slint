@@ -162,6 +162,8 @@ slint::slint! {
         in property <bool> wallpaper;
         in property <length> badge-y: 120px;
         in property <string> label;
+        in property <bool> edge-bar;
+        in property <bool> layers-behind;
 
         Rectangle {
             x: 6px;
@@ -171,6 +173,36 @@ slint::slint! {
             background: white;
             if root.wallpaper: Rectangle {
                 background: @linear-gradient(170deg, #ffffff 0%, #8899cc 100%);
+            }
+            // A cached layer and a translucent opacity below the visible area, behind the
+            // content, with a child each reaching up into it.
+            if root.layers-behind: Rectangle {
+                x: 10px;
+                y: 155px;
+                width: 20px;
+                height: 20px;
+                cache-rendering-hint: true;
+                background: #c0c0ff;
+                Rectangle {
+                    y: -100px;
+                    width: 20px;
+                    height: 80px;
+                    background: #ff8080;
+                }
+            }
+            if root.layers-behind: Rectangle {
+                x: 40px;
+                y: 155px;
+                width: 20px;
+                height: 20px;
+                opacity: 0.7;
+                background: #c0ffc0;
+                Rectangle {
+                    y: -120px;
+                    width: 20px;
+                    height: 90px;
+                    background: #8080ff;
+                }
             }
             Flickable {
                 content-y: root.plain-y;
@@ -198,6 +230,17 @@ slint::slint! {
                 border-radius: 12px;
                 background: #e04040;
             }
+            // Over the content, left of its visible area: at a scale factor of 1.25 it shares a
+            // column of device pixels with it.
+            if root.edge-bar: Rectangle {
+                x: -4px;
+                y: 30px;
+                width: 3.9px;
+                height: 40px;
+                // Rounded: drawn anti-aliased, partly in that column.
+                border-radius: 1.5px;
+                background: #208020;
+            }
         }
         Rectangle {
             x: 122px;
@@ -215,6 +258,44 @@ slint::slint! {
                         text: "Message " + r;
                         font-size: 10px;
                         color: #333;
+                    }
+                }
+            }
+        }
+    }
+
+    // Tetogram: a Flickable over one colour that stays where it is, and many items that a resize
+    // moves.
+    export component ResizeScene inherits Window {
+        background: #f4f4f0;
+        in property <length> plain-y;
+        for i in 150: Rectangle {
+            x: root.width - 110px + Math.mod(i, 5) * 20px;
+            y: Math.floor(i / 5) * 6px + 2px;
+            width: 16px;
+            height: 4px;
+            background: hsv(Math.mod(i * 37, 360), 0.5, 0.9);
+        }
+        Rectangle {
+            x: 6px;
+            y: 8px;
+            width: 110px;
+            height: 150px;
+            background: white;
+            Flickable {
+                content-y: root.plain-y;
+                content-height: 1200px;
+                for i in 40: Rectangle {
+                    x: 3px;
+                    y: i * 29px + 2px;
+                    width: 100px;
+                    height: 26px;
+                    background: Math.mod(i, 4) == 0 ? #3080ff40 : transparent;
+                    Text {
+                        x: 4px;
+                        text: "Line " + i;
+                        font-size: 11px;
+                        color: #222;
                     }
                 }
             }
@@ -771,11 +852,82 @@ fn scrolled_frames_equal_full_frames() {
                 let result = frame(&what);
                 count(result, &what, true);
             }
+            // Something over the content in a column of device pixels that the edge of its
+            // visible area cuts.
+            // The badge out of the way: what's repainted is the strips the scrolls uncover.
+            scene.set_badge_y(200.);
+            scene.set_edge_bar(true);
+            frame("edge bar shown");
+            for (step, y) in [-100., -108., -92.].into_iter().enumerate() {
+                scene.set_plain_y(y);
+                let what = format!("plain at 1.25 by the edge bar, step {step}");
+                let result = frame(&what);
+                count(result, &what, false);
+            }
+            scene.set_edge_bar(false);
+            window.window.dispatch_event(WindowEvent::ScaleFactorChanged { scale_factor: 1. });
+            frame("scale factor 1");
+            // Layers drawn behind the content, past the partial renderer.
+            scene.set_layers_behind(true);
+            frame("layers behind shown");
+            for (step, y) in [-60., -64., -52.].into_iter().enumerate() {
+                scene.set_plain_y(y);
+                frame(&format!("plain over layers, step {step}"));
+            }
+            scene.set_layers_behind(false);
+            frame("layers behind hidden");
+            scene.set_plain_y(-48.);
+            assert!(frame("plain without layers").0, "{buffers} buffer(s): moved without layers");
             eprintln!("{buffers} buffer(s): {moved_frames} scroll frames moved pixels");
             assert!(
                 moved_frames >= 10,
                 "{buffers} buffer(s): only {moved_frames} frames moved pixels"
             );
+        }
+    });
+}
+
+/// A frame after a resize drawn without the partial renderer (one that moves most of the
+/// items, once the partial renderer found that it doesn't pay) must not be drawn in part from
+/// what the partial renderer knew before it, nor move pixels by a scroll it didn't see.
+#[test]
+fn frames_after_an_untracked_resize_equal_full_frames() {
+    PLATFORM.with(|handle| {
+        let platform = handle.0;
+        if PbufferSwapChain::new(1, Rc::default()).is_none() {
+            assert!(
+                std::env::var_os("SLINT_TEST_REQUIRE_EGL").is_none(),
+                "no EGL device with pbuffers"
+            );
+            eprintln!("skipped: no EGL device with pbuffers");
+            return;
+        }
+        for buffers in 1..=3 {
+            let state = Rc::new(SwapChainState::default());
+            *platform.next.borrow_mut() = Some(NextWindow { buffers, state: state.clone() });
+            let scene = ResizeScene::new().unwrap();
+            let window = platform.last.borrow().clone().unwrap();
+            window.set_size(PhysicalSize::new(240, 190).into());
+            let snapshot = || scene.window().take_snapshot().unwrap();
+            let frame = |what: &str| scroll_frame(&window, &state, &snapshot, what);
+            frame("first frame");
+            frame("second frame");
+            // Moves most items: the next resize is drawn without the partial renderer.
+            window.set_size(PhysicalSize::new(250, 190).into());
+            frame("tracked resize");
+            frame("after the tracked resize");
+            // Twice the scale factor and twice the size: the same logical size, the root item
+            // and the Flickable where they were.
+            window.window.dispatch_event(WindowEvent::ScaleFactorChanged { scale_factor: 2. });
+            window.set_size(PhysicalSize::new(500, 380).into());
+            scene.set_plain_y(-10.);
+            frame("untracked resize with a scroll");
+            scene.set_plain_y(-20.);
+            frame("scroll after the untracked resize");
+            scene.set_plain_y(-30.);
+            frame("scroll after that");
+            scene.set_plain_y(-26.);
+            assert!(frame("scroll back").0, "{buffers} buffer(s): scrolls move pixels again");
         }
     });
 }

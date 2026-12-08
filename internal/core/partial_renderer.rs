@@ -540,6 +540,8 @@ fn scroll_shift_enabled_from_env() -> bool {
 struct ScrollCandidate {
     /// The visible area of the content, the clip of the Flickable on screen.
     clip: LogicalRect,
+    /// The device pixels that the clip touches (see [`device_aligned`]): the moved ones.
+    outer: LogicalRect,
     /// How far the content moved on screen.
     delta: LogicalVector,
     /// What changed before the Flickable in z-order (behind it), at the position of the previous
@@ -547,7 +549,8 @@ struct ScrollCandidate {
     before: DirtyRegion,
     /// What changed in the content, at the position of this frame (relative to the moved pixels).
     inside: DirtyRegion,
-    /// What's drawn over the content (after the Flickable in z-order), within the clip.
+    /// What's drawn over the content (after the Flickable in z-order), within the device pixels
+    /// that the clip touches.
     front: DirtyRegion,
     /// The visit of the content is over: what's visited now is drawn over it.
     after_started: bool,
@@ -670,6 +673,15 @@ fn breaks_plain(item: Pin<ItemRef>, geometry: &CachedItemBoundingBoxAndTransform
             false
         }
     })
+}
+
+/// Tetogram: whether a renderer may draw the children of `item` itself, as a layer, so that they
+/// aren't drawn (or known as drawn) through the partial renderer one by one.
+fn draws_children_as_layer(item: Pin<ItemRef>) -> bool {
+    ItemRef::downcast_pin::<Layer>(item).is_some()
+        || ItemRef::downcast_pin::<Opacity>(item).is_some_and(|opacity| {
+            crate::properties::evaluate_no_tracking(|| opacity.opacity() < 1.)
+        })
 }
 
 /// Tetogram: the content offset of a Flickable.
@@ -1135,8 +1147,11 @@ impl<'a, T: ItemRenderer + ItemRendererFeatures> PartialRenderer<'a, T> {
                                 new_state.old_transform_to_screen.then_translate(delta.cast());
                             new_state.shifted = true;
                             scroll_root = true;
+                            let clip = new_state.clipped;
+                            let scale = self.shift.scale.unwrap_or(1.);
                             self.shift.scroll = Some(ScrollCandidate {
-                                clip: new_state.clipped,
+                                clip,
+                                outer: device_aligned(clip, scale).0,
                                 delta,
                                 before: core::mem::take(&mut self.dirty_region),
                                 inside: DirtyRegion::default(),
@@ -1148,12 +1163,17 @@ impl<'a, T: ItemRenderer + ItemRendererFeatures> PartialRenderer<'a, T> {
 
                     // Nothing in the children can have changed when their tracker is clean,
                     // they are where they were (the same transform and clip), and nothing
-                    // asks to repaint them all.
+                    // asks to repaint them all. Tetogram: in a Flickable whose pixels are
+                    // moved, the children are where they were only when their pixels are
+                    // there too: rows that the content moved past (such as the rows of an
+                    // AnchoredListView keeping its anchor while rows load above it) stay on
+                    // screen while their pixels moved, and each of them is drawn anew.
                     let children = if !rendering_dirty && new_state.clipped.is_empty() {
                         Children::Skip
                     } else if scroll_root {
                         Children::Visit(new_state)
                     } else if !new_state.must_refresh_children
+                        && new_state.old_transform_to_screen == new_state.transform_to_screen
                         && !(T::SUPPORTS_BACKDROP_BLUR && entry.children.backdrop_blur)
                         && entry.children_tracker.as_ref().is_some_and(|tr| !tr.is_dirty())
                         && entry.children_state.as_ref().is_some_and(|(transform, clipped)| {
@@ -1285,6 +1305,12 @@ impl<'a, T: ItemRenderer + ItemRendererFeatures> PartialRenderer<'a, T> {
             }
         };
 
+        // Tetogram: a renderer may draw the children of a layer (a cached one, or a translucent
+        // opacity) itself, past the partial renderer: they're drawn wherever the subtree is.
+        if shift_enabled && !children.screen_rect.is_empty() && draws_children_as_layer(item) {
+            self.note_drawn(children.screen_rect, false);
+        }
+
         SubtreeSummary {
             screen_rect: union_of_non_empty(new_screen_rect, children.screen_rect),
             backdrop_blur: is_backdrop_blur || children.backdrop_blur,
@@ -1297,7 +1323,7 @@ impl<'a, T: ItemRenderer + ItemRendererFeatures> PartialRenderer<'a, T> {
         match &mut self.shift.scroll {
             None => self.shift.painted.push((rect, cover)),
             Some(scroll) if scroll.after_started => {
-                if let Some(over) = rect.intersection(&scroll.clip) {
+                if let Some(over) = rect.intersection(&scroll.outer) {
                     scroll.front.add_rect(over);
                 }
             }

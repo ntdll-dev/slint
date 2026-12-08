@@ -29,6 +29,7 @@ slint::slint! {
         in property <string> label;
         in property <int> tint-row: -1;
         in property <[int]> rows;
+        in property <bool> layers-behind;
 
         // A plain Flickable over a white rectangle, a gradient between them on demand, and a
         // badge over it.
@@ -38,6 +39,36 @@ slint::slint! {
             width: 117px;
             height: 150.4px;
             background: white;
+            // A cached layer and a translucent opacity below the visible area, behind the
+            // content, with a child each reaching up into it.
+            if root.layers-behind: Rectangle {
+                x: 10px;
+                y: 155px;
+                width: 20px;
+                height: 20px;
+                cache-rendering-hint: true;
+                background: #c0c0ff;
+                Rectangle {
+                    y: -100px;
+                    width: 20px;
+                    height: 80px;
+                    background: #ff8080;
+                }
+            }
+            if root.layers-behind: Rectangle {
+                x: 40px;
+                y: 155px;
+                width: 20px;
+                height: 20px;
+                opacity: 0.7;
+                background: #c0ffc0;
+                Rectangle {
+                    y: -120px;
+                    width: 20px;
+                    height: 90px;
+                    background: #8080ff;
+                }
+            }
             // A transparent container paints nothing.
             Rectangle {
                 if root.wallpaper: Rectangle {
@@ -92,6 +123,55 @@ slint::slint! {
                         text: "Message " + r;
                         font-size: 10px;
                         color: #333;
+                    }
+                }
+            }
+        }
+    }
+
+    // An AnchoredListView whose rows are a layout (an `Empty`) around a transparent rectangle
+    // (an `Empty` too), with a shadow and a badge reaching out of the row: rows loaded above
+    // the anchor move the content and the rows by as much, and nothing on screen.
+    export component AnchorScene inherits Window {
+        background: #f4f4f0;
+        in property <[int]> rows;
+        in-out property <length> list-y <=> list.content-y;
+        Rectangle {
+            x: 10px;
+            y: 10px;
+            width: 200px;
+            height: 170px;
+            background: #fffff8;
+            list := AnchoredListView {
+                stick-to-end: false;
+                align-to-end: false;
+                for r in root.rows: VerticalLayout {
+                    padding: 3px;
+                    Rectangle {
+                        height: 18px + Math.mod(r, 3) * 6px;
+                        Rectangle {
+                            x: 4px;
+                            width: 150px;
+                            background: Math.mod(r, 2) == 0 ? #effdde : #ffffff;
+                            border-radius: 6px;
+                            drop-shadow-blur: 4px;
+                            drop-shadow-color: #0006;
+                            drop-shadow-offset-y: 2px;
+                            Text {
+                                x: 6px;
+                                text: "Message " + r;
+                                font-size: 10px;
+                                color: #333;
+                            }
+                        }
+                        if Math.mod(r, 4) == 1: Rectangle {
+                            x: 160px;
+                            y: -8px;
+                            width: 16px;
+                            height: 16px;
+                            border-radius: 8px;
+                            background: #e04040;
+                        }
                     }
                 }
             }
@@ -153,25 +233,25 @@ impl slint::platform::Platform for TestPlatform {
 
 /// The scene drawn twice: into a buffer that keeps the previous frame (which may move pixels),
 /// and from scratch.
-struct Pair {
-    partial: Scene,
+struct Pair<C> {
+    partial: C,
     partial_window: Rc<MinimalSoftwareWindow>,
     buffer: Vec<Rgb8Pixel>,
-    full: Scene,
+    full: C,
     full_window: Rc<MinimalSoftwareWindow>,
 }
 
-impl Pair {
-    fn new() -> Self {
+impl<C: ComponentHandle> Pair<C> {
+    /// The two scenes made with `make`, each set up with `setup`.
+    fn new(make: impl Fn() -> C, setup: impl Fn(&C)) -> Self {
         slint::platform::set_platform(Box::new(TestPlatform)).ok();
         let partial_window = MinimalSoftwareWindow::new(RepaintBufferType::ReusedBuffer);
         let full_window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
         NEXT_WINDOWS.with(|w| w.borrow_mut().extend([partial_window.clone(), full_window.clone()]));
-        let partial = Scene::new().unwrap();
-        let full = Scene::new().unwrap();
-        let rows = Rc::new(VecModel::from((0..80).collect::<Vec<i32>>()));
-        partial.set_rows(rows.clone().into());
-        full.set_rows(rows.into());
+        let partial = make();
+        let full = make();
+        setup(&partial);
+        setup(&full);
         for window in [&partial_window, &full_window] {
             window.set_size(slint::PhysicalSize::new(WIDTH as u32, HEIGHT as u32));
         }
@@ -186,7 +266,7 @@ impl Pair {
         }
     }
 
-    fn change(&self, f: impl Fn(&Scene)) {
+    fn change(&self, f: impl Fn(&C)) {
         f(&self.partial);
         f(&self.full);
     }
@@ -238,7 +318,8 @@ const PLAIN_AREA: f32 = 117. * 150.4;
 
 #[test]
 fn scrolled_frames_equal_full_frames() {
-    let mut pair = Pair::new();
+    let rows = Rc::new(VecModel::from((0..80).collect::<Vec<i32>>()));
+    let mut pair = Pair::new(|| Scene::new().unwrap(), |s| s.set_rows(rows.clone().into()));
     pair.frame("first frame");
 
     // Whole pixels over a white rectangle: the pixels move.
@@ -296,6 +377,16 @@ fn scrolled_frames_equal_full_frames() {
     pair.change(|s| s.set_wallpaper(false));
     pair.frame("wallpaper hidden");
 
+    // Layers behind the content, whose children the renderer may draw itself.
+    pair.change(|s| s.set_layers_behind(true));
+    pair.frame("layers behind shown");
+    for (step, y) in [-410.5, -414.5, -420.5].into_iter().enumerate() {
+        pair.change(|s| s.set_plain_y(y));
+        pair.frame(&format!("scroll over layers, step {step}"));
+    }
+    pair.change(|s| s.set_layers_behind(false));
+    pair.frame("layers behind hidden");
+
     // The rows of an AnchoredListView, laid out by the runtime, with a scroll bar over them.
     for (step, y) in [-20., -33., -90., -60., -61.].into_iter().enumerate() {
         pair.change(|s| s.set_list_y(y));
@@ -328,6 +419,36 @@ fn scrolled_frames_equal_full_frames() {
         pair.change(|s| s.set_list_y(y));
         pair.frame(&format!("list at 1.25, step {step}"));
     }
+}
+
+/// Rows loaded above the anchor of an AnchoredListView (and removed there) move its content
+/// by their height and the rows by as much the other way: the pixels of a scroll move, and the
+/// rows, where they were on screen, are drawn anew, with what reaches out of them.
+#[test]
+fn rows_loaded_above_the_anchor_equal_full_frames() {
+    let rows = Rc::new(VecModel::from((100..180).collect::<Vec<i32>>()));
+    let mut pair = Pair::new(|| AnchorScene::new().unwrap(), |s| s.set_rows(rows.clone().into()));
+    pair.frame("first frame");
+    pair.change(|s| s.set_list_y(-300.));
+    pair.frame("scrolled to the middle");
+    let y = pair.partial.get_list_y();
+    for (step, count) in [1, 3, 2].into_iter().enumerate() {
+        for i in 0..count {
+            rows.insert(0, 1000 + step as i32 * 10 + i);
+        }
+        let (_, moved) = pair.frame(&format!("{count} row(s) loaded above, step {step}"));
+        assert!(pair.partial.get_list_y() != y, "step {step}: the anchor keeps the rows in place");
+        assert!(moved, "step {step}: the content moved by whole pixels");
+    }
+    // Loaded above while scrolling.
+    rows.insert(0, 2000);
+    let y = pair.partial.get_list_y();
+    pair.change(|s| s.set_list_y(y - 9.));
+    pair.frame("a row loaded above while scrolling");
+    // Removed above.
+    rows.remove(0);
+    rows.remove(0);
+    pair.frame("two rows removed above");
 }
 
 /// The CPU time of the frames of a scroll through a long history over one colour (with
