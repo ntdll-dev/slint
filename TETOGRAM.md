@@ -51,6 +51,7 @@ This is a fork of [Slint](https://github.com/slint-ui/slint) used by
 - `feat(winit): touchpad scroll deltas ×2.5 on Wayland, as Telegram Desktop's kMagicScrollMultiplier`
 - `feat(core): StyledText hovered-url — the link under the mouse (the address link-clicked would get; set by moves and presses of any button, empty elsewhere and once the mouse leaves)`
 - `feat(core): StyledText selection-start/-end and selected-text (the selection in characters of the text without markup, and the string copy() would put on the clipboard; 0/0 and empty without a selection)`
+- `perf(core): a scroll over one colour moves the pixels drawn already and repaints the uncovered strip, what changed and what's drawn over the list (software renderer with a reused buffer; SLINT_SCROLL_SHIFT=0 turns it off)`
 
 ## winit 0.31
 

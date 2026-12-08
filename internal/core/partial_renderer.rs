@@ -33,7 +33,8 @@ use crate::item_tree::{
 #[cfg(feature = "path")]
 use crate::items::Path;
 use crate::items::{
-    BackdropBlur, BoxShadow, Clip, ItemRc, ItemRef, Layer, Opacity, RenderingResult, TextInput,
+    BackdropBlur, BoxShadow, Clip, Empty, Flickable, ItemRc, ItemRef, Layer, Opacity,
+    RenderingResult, TextInput,
 };
 use crate::lengths::{
     ItemTransform, LogicalBorderRadius, LogicalPoint, LogicalPx, LogicalRect, LogicalSize,
@@ -224,6 +225,9 @@ struct PartialRenderingCachedData {
     /// Tetogram: for a `TextInput`, the tracker of its caret and selection and where they were
     /// drawn, in the item's coordinates (see `TextInput::caret_and_selection_rect`).
     caret: Option<(Pin<Box<PropertyTracker>>, LogicalRect)>,
+    /// Tetogram: for a `Flickable`, its content offset at its last visit, to tell how far its
+    /// content scrolled since (see [`PartialRenderer::enable_scroll_shift`]).
+    content_offset: Option<LogicalVector>,
 }
 impl PartialRenderingCachedData {
     fn new(data: CachedItemBoundingBoxAndTransform) -> Self {
@@ -235,6 +239,7 @@ impl PartialRenderingCachedData {
             children_state: None,
             children: SubtreeSummary::default(),
             caret: None,
+            content_offset: None,
         }
     }
 
@@ -285,6 +290,14 @@ struct ComputeDirtyRegionState {
     old_transform_to_screen: ItemTransform,
     clipped: LogicalRect,
     must_refresh_children: bool,
+    /// Tetogram: the items are drawn straight into the window, as opaque as they are: no
+    /// ancestor is a translucent opacity layer, a cached layer, a rounded clip or a
+    /// transformation. Only there can a uniform background be told and pixels be moved.
+    plain: bool,
+    /// Tetogram: the items are in a scrolled `Flickable` whose pixels are moved: their old
+    /// transform to the screen is where their pixels are after the move, see
+    /// [`PartialRenderer::enable_scroll_shift`].
+    shifted: bool,
 }
 
 impl ComputeDirtyRegionState {
@@ -473,6 +486,236 @@ impl DirtyRegion {
         let b = clipped_geom.to_box2d();
         self.iter().any(|r| r.intersects(&b))
     }
+
+    /// Tetogram: the region moved by `delta`.
+    #[must_use]
+    fn translate(&self, delta: LogicalVector) -> DirtyRegion {
+        let mut ret = self.clone();
+        for r in &mut ret.rectangles[..ret.count] {
+            *r = r.translate(delta);
+        }
+        ret
+    }
+}
+
+/// Tetogram: a scroll that the renderer applies by moving the pixels already drawn, see
+/// [`PartialRenderer::enable_scroll_shift`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ScrollShift {
+    /// Where the moved pixels go, in window coordinates, on device pixel boundaries: each pixel
+    /// `p` in it takes the value that the pixel at `p - delta` had in the previous frame.
+    pub rect: LogicalRect,
+    /// How far the pixels move: a whole number of device pixels, along one axis.
+    pub delta: LogicalVector,
+}
+
+/// Tetogram: the state of [`PartialRenderer::enable_scroll_shift`] during a frame.
+#[derive(Default)]
+struct ShiftState {
+    /// The device pixels per logical pixel, when the renderer can move pixels.
+    scale: Option<f32>,
+    /// What was drawn so far in the frame (in z-order, as far as the visit tells), until a scroll
+    /// is found: the clipped screen rect, and whether it's an opaque rectangle of one colour.
+    painted: alloc::vec::Vec<(LogicalRect, bool)>,
+    /// The scroll found in the frame.
+    scroll: Option<ScrollCandidate>,
+    /// The scroll that the renderer applies, see [`PartialRenderer::scroll_shift`].
+    result: Option<ScrollShift>,
+}
+
+/// Tetogram: whether scrolls may move pixels, from `SLINT_SCROLL_SHIFT` (`0` turns it off).
+fn scroll_shift_enabled_from_env() -> bool {
+    #[cfg(feature = "std")]
+    {
+        !matches!(std::env::var("SLINT_SCROLL_SHIFT").as_deref(), Ok("0") | Ok("false") | Ok("off"))
+    }
+    #[cfg(not(feature = "std"))]
+    {
+        true
+    }
+}
+
+/// Tetogram: a `Flickable` whose content moved by a whole number of device pixels over a
+/// background of one colour, see [`PartialRenderer::enable_scroll_shift`].
+struct ScrollCandidate {
+    /// The visible area of the content, the clip of the Flickable on screen.
+    clip: LogicalRect,
+    /// How far the content moved on screen.
+    delta: LogicalVector,
+    /// What changed before the Flickable in z-order (behind it), at the position of the previous
+    /// frame.
+    before: DirtyRegion,
+    /// What changed in the content, at the position of this frame (relative to the moved pixels).
+    inside: DirtyRegion,
+    /// What's drawn over the content (after the Flickable in z-order), within the clip.
+    front: DirtyRegion,
+    /// The visit of the content is over: what's visited now is drawn over it.
+    after_started: bool,
+}
+
+impl ScrollCandidate {
+    /// The device-aligned rectangles of the clip: the pixels it touches, and the pixels it
+    /// covers whole.
+    fn outer_and_inner(&self, scale: f32) -> (LogicalRect, LogicalRect) {
+        device_aligned(self.clip, scale)
+    }
+}
+
+/// The smallest rectangle on device pixel boundaries that holds `rect`, and the largest one
+/// within it.
+fn device_aligned(rect: LogicalRect, scale: f32) -> (LogicalRect, LogicalRect) {
+    let to_rect = |x0: f32, y0: f32, x1: f32, y1: f32| {
+        LogicalRect::new(
+            LogicalPoint::new((x0 / scale) as Coord, (y0 / scale) as Coord),
+            LogicalSize::new(
+                ((x1 - x0).max(0.) / scale) as Coord,
+                ((y1 - y0).max(0.) / scale) as Coord,
+            ),
+        )
+    };
+    let b = rect.to_box2d();
+    // Coordinates within a thousandth of a pixel of a boundary are on it.
+    let (x0, y0) = (b.min.x as f32 * scale, b.min.y as f32 * scale);
+    let (x1, y1) = (b.max.x as f32 * scale, b.max.y as f32 * scale);
+    let floor = |v: f32| (v + 1e-3).floor();
+    let ceil = |v: f32| (v - 1e-3).ceil();
+    (
+        to_rect(floor(x0), floor(y0), ceil(x1), ceil(y1)),
+        to_rect(ceil(x0), ceil(y0), floor(x1), floor(y1)),
+    )
+}
+
+/// Tetogram: what a rectangle item paints, see [`rectangle_paint`].
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum RectanglePaint {
+    /// Nothing: a transparent background without a border.
+    Nothing,
+    /// An opaque rectangle of one colour, without rounded corners or a border, over all of its
+    /// geometry.
+    UniformCover,
+    /// Something else, or it's not a rectangle item.
+    Other,
+}
+
+/// Tetogram: what `item` paints, when it's a rectangle (or a window).
+fn rectangle_paint(item: Pin<ItemRef>) -> RectanglePaint {
+    use crate::Brush;
+    use crate::items::{BasicBorderRectangle, BorderRectangle, Rectangle, WindowItem};
+    let no_border = |width: crate::lengths::LogicalLength, color: Brush| {
+        width.get() <= 0 as Coord || color.is_transparent()
+    };
+    let paint = |background: Brush, border: bool, square: bool| {
+        if background.is_transparent() && !border {
+            RectanglePaint::Nothing
+        } else if !border
+            && square
+            && matches!(background, Brush::SolidColor(color) if color.alpha() == 255)
+        {
+            RectanglePaint::UniformCover
+        } else {
+            RectanglePaint::Other
+        }
+    };
+    crate::properties::evaluate_no_tracking(|| {
+        if let Some(r) = ItemRef::downcast_pin::<Rectangle>(item) {
+            paint(r.background(), false, true)
+        } else if let Some(r) = ItemRef::downcast_pin::<BasicBorderRectangle>(item) {
+            paint(
+                r.background(),
+                !no_border(r.border_width(), r.border_color()),
+                r.border_radius().get() <= 0 as Coord,
+            )
+        } else if let Some(r) = ItemRef::downcast_pin::<BorderRectangle>(item) {
+            let square = [
+                r.border_radius(),
+                r.border_top_left_radius(),
+                r.border_top_right_radius(),
+                r.border_bottom_left_radius(),
+                r.border_bottom_right_radius(),
+            ]
+            .iter()
+            .all(|radius| radius.get() <= 0 as Coord);
+            paint(r.background(), !no_border(r.border_width(), r.border_color()), square)
+        } else if let Some(w) = ItemRef::downcast_pin::<WindowItem>(item) {
+            paint(w.background(), false, true)
+        } else {
+            RectanglePaint::Other
+        }
+    })
+}
+
+/// Tetogram: whether the children of `item` aren't drawn straight into the window, as opaque as
+/// they are (see `ComputeDirtyRegionState::plain`).
+fn breaks_plain(item: Pin<ItemRef>, geometry: &CachedItemBoundingBoxAndTransform) -> bool {
+    if matches!(geometry, CachedItemBoundingBoxAndTransform::ItemWithTransform { .. })
+        || ItemRef::downcast_pin::<Layer>(item).is_some()
+    {
+        return true;
+    }
+    crate::properties::evaluate_no_tracking(|| {
+        if let Some(opacity) = ItemRef::downcast_pin::<Opacity>(item) {
+            opacity.opacity() < 1.
+        } else if let Some(clip) = ItemRef::downcast_pin::<Clip>(item) {
+            clip.clip()
+                && [
+                    clip.border_top_left_radius(),
+                    clip.border_top_right_radius(),
+                    clip.border_bottom_left_radius(),
+                    clip.border_bottom_right_radius(),
+                    clip.border_width(),
+                ]
+                .iter()
+                .any(|l| l.get() > 0 as Coord)
+        } else {
+            false
+        }
+    })
+}
+
+/// Tetogram: the content offset of a Flickable.
+fn content_offset(flickable: Pin<&Flickable>) -> LogicalVector {
+    crate::properties::evaluate_no_tracking(|| {
+        LogicalVector::from_lengths(flickable.content_x(), flickable.content_y())
+    })
+}
+
+/// Whether a transform only translates.
+fn is_translation(t: &ItemTransform) -> bool {
+    (t.m11, t.m12, t.m21, t.m22) == (1., 0., 0., 1.)
+}
+
+/// Tetogram: whether an item whose geometry changed from `old` to `new` is where it was on the
+/// screen, its old transform to the screen being `old_transform` and its new one
+/// `new_transform` (they differ inside a scrolled Flickable whose pixels are moved).
+fn same_on_screen(
+    old: &CachedItemBoundingBoxAndTransform,
+    new: &CachedItemBoundingBoxAndTransform,
+    old_transform: &ItemTransform,
+    new_transform: &ItemTransform,
+) -> bool {
+    use CachedItemBoundingBoxAndTransform::{ClipItem, RegularItem};
+    let (old_rect, old_offset, new_rect, new_offset) = match (old, new) {
+        (
+            RegularItem { bounding_rect: old_rect, offset: old_offset, .. },
+            RegularItem { bounding_rect: new_rect, offset: new_offset, .. },
+        ) => (old_rect, *old_offset, new_rect, *new_offset),
+        (ClipItem { geometry: old_rect, .. }, ClipItem { geometry: new_rect, .. }) => {
+            (old_rect, old_rect.origin.to_vector(), new_rect, new_rect.origin.to_vector())
+        }
+        _ => return false,
+    };
+    if !is_translation(old_transform) || !is_translation(new_transform) {
+        return false;
+    }
+    let near = |a: f32, b: f32| (a - b).abs() < 1e-3;
+    let old_shift = euclid::vec2::<f32, LogicalPx>(old_transform.m31, old_transform.m32);
+    let new_shift = euclid::vec2::<f32, LogicalPx>(new_transform.m31, new_transform.m32);
+    let old_origin = old_offset.cast::<f32>() + old_shift;
+    let new_origin = new_offset.cast::<f32>() + new_shift;
+    old_rect.size == new_rect.size
+        && old_rect.origin - old_offset.to_point() == new_rect.origin - new_offset.to_point()
+        && near(old_origin.x, new_origin.x)
+        && near(old_origin.y, new_origin.y)
 }
 
 impl From<LogicalRect> for DirtyRegion {
@@ -551,6 +794,8 @@ pub struct PartialRenderer<'a, T> {
     backdrop_blurs: alloc::vec::Vec<LogicalRect>,
     /// Tetogram: how many items [`Self::compute_dirty_regions`] visited in this frame.
     visited_items: usize,
+    /// Tetogram: see [`Self::enable_scroll_shift`].
+    shift: ShiftState,
 }
 
 impl<'a, T: ItemRenderer + ItemRendererFeatures> PartialRenderer<'a, T> {
@@ -568,7 +813,31 @@ impl<'a, T: ItemRenderer + ItemRendererFeatures> PartialRenderer<'a, T> {
             window_adapter,
             backdrop_blurs: Default::default(),
             visited_items: 0,
+            shift: Default::default(),
         }
+    }
+
+    /// Tetogram: lets the frame scroll a `Flickable` by moving the pixels already drawn, at
+    /// `scale_factor` device pixels per logical pixel. Call it before
+    /// [`PartialRenderingState::apply_dirty_region`], only when the buffer holds the previous
+    /// frame as a whole (a buffer age of 1, and no other region to repaint for it), and apply
+    /// [`Self::scroll_shift`] to the buffer before drawing.
+    ///
+    /// When only the content offset of a Flickable changed by a whole number of device pixels
+    /// along one axis, and what's drawn behind its visible area is one opaque rectangle of one
+    /// colour (a wallpaper image or a gradient doesn't move with the content, so it can't be
+    /// moved), the dirty region holds instead of the visible area only the strip that the move
+    /// uncovers, what changed in the content, and what's drawn over it (where it is and where
+    /// the move put a copy of it).
+    pub fn enable_scroll_shift(&mut self, scale_factor: ScaleFactor) {
+        if scroll_shift_enabled_from_env() {
+            self.shift.scale = Some(scale_factor.get());
+        }
+    }
+
+    /// Tetogram: the pixels to move before drawing the frame, see [`Self::enable_scroll_shift`].
+    pub fn scroll_shift(&self) -> Option<ScrollShift> {
+        self.shift.result
     }
 
     /// Visit the tree of item and compute what are the dirty regions
@@ -585,6 +854,8 @@ impl<'a, T: ItemRenderer + ItemRendererFeatures> PartialRenderer<'a, T> {
             old_transform_to_screen: initial_transform,
             clipped: LogicalRect::from_size(size),
             must_refresh_children: false,
+            plain: true,
+            shifted: false,
         };
         self.visit_children(component, -1, &state);
     }
@@ -673,6 +944,14 @@ impl<'a, T: ItemRenderer + ItemRendererFeatures> PartialRenderer<'a, T> {
             &self.window_adapter,
             my_sibling_index,
         );
+        let shift_enabled = self.shift.scale.is_some();
+        if shift_enabled {
+            new_state.plain = state.plain && !breaks_plain(item, &new_geom);
+        }
+        // Tetogram: the Flickable whose content scrolls with moved pixels (see
+        // `Self::enable_scroll_shift`); whether the item is drawn, and a rectangle of one colour.
+        let mut scroll_root = false;
+        let draws;
 
         // The region the item covers on screen. It is kept in the cache entry so that
         // destroying the item's tree repaints it (see
@@ -701,6 +980,7 @@ impl<'a, T: ItemRenderer + ItemRendererFeatures> PartialRenderer<'a, T> {
                 let PartialRenderingCachedData { data: cached_geom, tracker, caret, .. } =
                     &mut *entry;
                 let rendering_dirty = tracker.as_ref().is_some_and(|tr| tr.is_dirty());
+                draws = tracker.is_some() || caret.is_some();
 
                 // Repaint when the rank among the previously known siblings changed,
                 // in either direction: two items cannot trade places in the stacking
@@ -722,7 +1002,28 @@ impl<'a, T: ItemRenderer + ItemRendererFeatures> PartialRenderer<'a, T> {
                     my_sibling_index == u16::MAX || comparison_sibling_index != old_sibling_index;
                 new_state.must_refresh_children |= sibling_index_changed;
 
-                let geometry_changed = !cached_geom.same_geometry(&new_geom);
+                let mut geometry_changed = !cached_geom.same_geometry(&new_geom);
+                // Tetogram: in a Flickable whose pixels are moved, an item that moved with the
+                // content is where its pixels are, see `Self::enable_scroll_shift`.
+                let mut moved_with_content = false;
+                if geometry_changed
+                    && state.shifted
+                    && same_on_screen(
+                        cached_geom,
+                        &new_geom,
+                        &state.old_transform_to_screen,
+                        &state.transform_to_screen,
+                    )
+                {
+                    *cached_geom = new_geom.clone();
+                    geometry_changed = false;
+                    moved_with_content = true;
+                }
+                // Tetogram: in a Flickable whose pixels are moved, an `Empty` (such as the
+                // content of the Flickable) draws nothing that would have to be repainted where
+                // it was and where it is, only its children may.
+                let marks_own_rect =
+                    !(state.shifted && ItemRef::downcast_pin::<Empty>(item).is_some());
                 if ItemRef::downcast_pin::<Clip>(item).is_some()
                     || ItemRef::downcast_pin::<Opacity>(item).is_some()
                     || ItemRef::downcast_pin::<Layer>(item).is_some()
@@ -762,15 +1063,27 @@ impl<'a, T: ItemRenderer + ItemRendererFeatures> PartialRenderer<'a, T> {
                     new_state.adjust_transforms_for_child(&new_geom.transform(), &old_transform);
                     *cached_geom = new_geom;
                     entry.screen_rect = new_screen_rect;
+                    if let Some(flickable) = ItemRef::downcast_pin::<Flickable>(item) {
+                        entry.content_offset = Some(content_offset(flickable));
+                    }
                     drop(cache);
-                    self.mark_dirty_rect(&old_rect, state.old_transform_to_screen, &state.clipped);
-                    self.dirty_region.add_rect(new_screen_rect);
+                    if marks_own_rect {
+                        self.mark_dirty_rect(
+                            &old_rect,
+                            state.old_transform_to_screen,
+                            &state.clipped,
+                        );
+                        self.dirty_region.add_rect(new_screen_rect);
+                    }
                     Children::Visit(new_state)
                 } else {
                     new_state.adjust_transforms_for_child(
                         &cached_geom.transform(),
                         &cached_geom.transform(),
                     );
+                    if moved_with_content {
+                        new_state.old_transform_to_screen = new_state.transform_to_screen;
+                    }
 
                     let moved = state.must_refresh_children
                         || sibling_index_changed
@@ -800,11 +1113,46 @@ impl<'a, T: ItemRenderer + ItemRendererFeatures> PartialRenderer<'a, T> {
                     }
                     entry.screen_rect = new_screen_rect;
 
+                    // Tetogram: a Flickable whose content offset changed may scroll by moving
+                    // its pixels, see `Self::enable_scroll_shift`.
+                    if let Some(flickable) = ItemRef::downcast_pin::<Flickable>(item) {
+                        let offset = content_offset(flickable);
+                        let previous = entry.content_offset.replace(offset);
+                        if shift_enabled
+                            && !moved
+                            && !rendering_dirty
+                            && let Some(previous) = previous
+                            && previous != offset
+                            && entry.children_state
+                                == Some((new_state.transform_to_screen, new_state.clipped))
+                            && let Some(delta) =
+                                self.scroll_delta(state, &new_state, offset - previous)
+                        {
+                            // The pixels of the content move by `delta`: that's where the
+                            // content was in the previous frame, as far as the frame's
+                            // pixels tell.
+                            new_state.old_transform_to_screen =
+                                new_state.old_transform_to_screen.then_translate(delta.cast());
+                            new_state.shifted = true;
+                            scroll_root = true;
+                            self.shift.scroll = Some(ScrollCandidate {
+                                clip: new_state.clipped,
+                                delta,
+                                before: core::mem::take(&mut self.dirty_region),
+                                inside: DirtyRegion::default(),
+                                front: DirtyRegion::default(),
+                                after_started: false,
+                            });
+                        }
+                    }
+
                     // Nothing in the children can have changed when their tracker is clean,
                     // they are where they were (the same transform and clip), and nothing
                     // asks to repaint them all.
                     let children = if !rendering_dirty && new_state.clipped.is_empty() {
                         Children::Skip
+                    } else if scroll_root {
+                        Children::Visit(new_state)
                     } else if !new_state.must_refresh_children
                         && !(T::SUPPORTS_BACKDROP_BLUR && entry.children.backdrop_blur)
                         && entry.children_tracker.as_ref().is_some_and(|tr| !tr.is_dirty())
@@ -822,7 +1170,7 @@ impl<'a, T: ItemRenderer + ItemRendererFeatures> PartialRenderer<'a, T> {
                     };
                     drop(cache);
 
-                    if rendering_dirty || moved {
+                    if rendering_dirty || (moved && marks_own_rect) {
                         self.dirty_region.add_rect(new_screen_rect);
                     } else if let Some(old_caret) = caret_changed
                         && let Some(text_input) = ItemRef::downcast_pin::<TextInput>(item)
@@ -834,7 +1182,7 @@ impl<'a, T: ItemRenderer + ItemRendererFeatures> PartialRenderer<'a, T> {
                         self.mark_dirty_rect(&old_caret, item_transform, &state.clipped);
                         self.mark_dirty_rect(&new_caret, item_transform, &state.clipped);
                     }
-                    if moved {
+                    if moved && marks_own_rect {
                         self.mark_dirty_rect(
                             &old_rect,
                             state.old_transform_to_screen,
@@ -845,8 +1193,11 @@ impl<'a, T: ItemRenderer + ItemRendererFeatures> PartialRenderer<'a, T> {
                 }
             }
             None => {
+                draws = true;
                 let mut cache_entry = PartialRenderingCachedData::new(new_geom.clone());
                 cache_entry.screen_rect = new_screen_rect;
+                cache_entry.content_offset =
+                    ItemRef::downcast_pin::<Flickable>(item).map(content_offset);
                 rendering_data.cache_index.set(cache.insert(cache_entry));
                 rendering_data.cache_generation.set(cache.generation());
                 drop(cache);
@@ -874,8 +1225,22 @@ impl<'a, T: ItemRenderer + ItemRendererFeatures> PartialRenderer<'a, T> {
             }
         };
 
+        if shift_enabled && !new_screen_rect.is_empty() {
+            match rectangle_paint(item) {
+                RectanglePaint::Nothing => {}
+                RectanglePaint::UniformCover => self.note_drawn(new_screen_rect, state.plain),
+                RectanglePaint::Other if draws => self.note_drawn(new_screen_rect, false),
+                RectanglePaint::Other => {}
+            }
+        }
+
         let children = match children {
-            Children::Reuse(children) => children,
+            Children::Reuse(children) => {
+                if shift_enabled && !children.screen_rect.is_empty() {
+                    self.note_drawn(children.screen_rect, false);
+                }
+                children
+            }
             Children::Skip => {
                 // Clipped away: the children aren't visited, and so aren't known.
                 let mut cache = self.cache.borrow_mut();
@@ -911,6 +1276,11 @@ impl<'a, T: ItemRenderer + ItemRendererFeatures> PartialRenderer<'a, T> {
                     entry.children_state = Some((new_state.transform_to_screen, new_state.clipped));
                     entry.children = children;
                 }
+                if scroll_root && let Some(scroll) = &mut self.shift.scroll {
+                    // What's visited from now on is drawn over the content.
+                    scroll.inside = core::mem::take(&mut self.dirty_region);
+                    scroll.after_started = true;
+                }
                 children
             }
         };
@@ -919,6 +1289,141 @@ impl<'a, T: ItemRenderer + ItemRendererFeatures> PartialRenderer<'a, T> {
             screen_rect: union_of_non_empty(new_screen_rect, children.screen_rect),
             backdrop_blur: is_backdrop_blur || children.backdrop_blur,
         }
+    }
+
+    /// Tetogram: records that `rect` (on screen) is drawn, `cover` when as an opaque rectangle
+    /// of one colour, see [`Self::enable_scroll_shift`].
+    fn note_drawn(&mut self, rect: LogicalRect, cover: bool) {
+        match &mut self.shift.scroll {
+            None => self.shift.painted.push((rect, cover)),
+            Some(scroll) if scroll.after_started => {
+                if let Some(over) = rect.intersection(&scroll.clip) {
+                    scroll.front.add_rect(over);
+                }
+            }
+            Some(_) => {}
+        }
+    }
+
+    /// Tetogram: how far the pixels of a Flickable's content can move for a scroll of
+    /// `offset_change`, or `None` when they can't, see [`Self::enable_scroll_shift`]. `state` is
+    /// the Flickable's, `children_state` that of its children.
+    fn scroll_delta(
+        &self,
+        state: &ComputeDirtyRegionState,
+        children_state: &ComputeDirtyRegionState,
+        offset_change: LogicalVector,
+    ) -> Option<LogicalVector> {
+        let scale = self.shift.scale?;
+        if self.shift.scroll.is_some()
+            || !children_state.plain
+            || state.shifted
+            || state.must_refresh_children
+            || !is_translation(&children_state.transform_to_screen)
+        {
+            return None;
+        }
+        let clip = children_state.clipped;
+        // One axis, by whole device pixels, less than the visible size.
+        let whole = |v: Coord, extent: Coord| -> Option<Coord> {
+            let device = v as f32 * scale;
+            let rounded = device.round();
+            ((device - rounded).abs() < 1e-3 && (v as f32).abs() < extent as f32)
+                .then(|| (rounded / scale) as Coord)
+        };
+        let delta = match (offset_change.x == 0 as Coord, offset_change.y == 0 as Coord) {
+            (true, false) => LogicalVector::new(0 as Coord, whole(offset_change.y, clip.height())?),
+            (false, true) => LogicalVector::new(whole(offset_change.x, clip.width())?, 0 as Coord),
+            _ => return None,
+        };
+        if delta == LogicalVector::zero() || clip.is_empty() {
+            return None;
+        }
+        // What's drawn behind the visible area must be one opaque rectangle of one colour
+        // covering it: the last thing drawn there. When it covers the device pixels that the
+        // edges of the area cut only in part, what's under them must be one colour too (along
+        // an edge, a pixel is a mix of the same colours in the same proportion).
+        let (outer, _) = device_aligned(clip, scale);
+        let mut behind =
+            self.shift.painted.iter().rev().filter(|(rect, _)| rect.intersects(&outer));
+        let backdrop_uniform = match behind.next() {
+            Some((rect, true)) if rect.contains_rect(&outer) => true,
+            Some((rect, true)) if rect.contains_rect(&clip) => {
+                behind.next().is_some_and(|(rect, cover)| *cover && rect.contains_rect(&outer))
+            }
+            _ => false,
+        };
+        let blurred = self.backdrop_blurs.iter().any(|blur| blur.intersects(&outer));
+        (backdrop_uniform && !blurred).then_some(delta)
+    }
+
+    /// Tetogram: puts together the region to repaint for a scroll found by
+    /// [`Self::compute_dirty_regions`] (see [`Self::enable_scroll_shift`]), with `force_dirty`,
+    /// the region marked dirty besides the items (at its place in the previous frame). Returns
+    /// the region whose pixels moved, which changed too.
+    fn finish_scroll_shift(&mut self, force_dirty: &DirtyRegion, can_move: bool) -> DirtyRegion {
+        self.shift.result = None;
+        let (Some(scroll), Some(scale)) = (self.shift.scroll.take(), self.shift.scale) else {
+            return DirtyRegion::default();
+        };
+        let after = core::mem::take(&mut self.dirty_region);
+        let (outer, inner) = scroll.outer_and_inner(scale);
+        // What doesn't move with the content: what's behind it and over it, and what was marked
+        // dirty besides the items.
+        let outside = scroll.before.union(&after).union(force_dirty);
+        let blurred = self.backdrop_blurs.iter().any(|blur| blur.intersects(&outer));
+        if !can_move || blurred {
+            // Repaint all of the visible area, as without moving pixels.
+            self.dirty_region = outside.union(&scroll.inside);
+            self.dirty_region.add_rect(outer);
+            return DirtyRegion::default();
+        }
+        let delta = scroll.delta;
+        let mut region = outside.union(&scroll.inside);
+        // The copies of what doesn't move that the move put elsewhere in the visible area, and
+        // what's drawn over the content where it is.
+        let moved_copies = outside.intersection(outer).union(&scroll.front);
+        region = region.union(&scroll.front);
+        region = region.union(&moved_copies.translate(delta).intersection(outer));
+        // The strip that the move uncovers, and the device pixels that the clip cuts at the
+        // edges across the move (part content, part background, they don't move as a whole).
+        let b = outer.to_box2d();
+        let i = inner.to_box2d();
+        let band = |x0: Coord, y0: Coord, x1: Coord, y1: Coord| {
+            euclid::Box2D::new(LogicalPoint::new(x0, y0), LogicalPoint::new(x1.max(x0), y1.max(y0)))
+                .to_rect()
+        };
+        let zero = 0 as Coord;
+        let rect = if delta.y != zero {
+            let (start, end) = if delta.y > zero {
+                region.add_rect(band(b.min.x, b.min.y, b.max.x, i.min.y + delta.y));
+                region.add_rect(band(b.min.x, i.max.y, b.max.x, b.max.y));
+                (i.min.y + delta.y, i.max.y)
+            } else {
+                region.add_rect(band(b.min.x, b.min.y, b.max.x, i.min.y));
+                region.add_rect(band(b.min.x, i.max.y + delta.y, b.max.x, b.max.y));
+                (i.min.y, i.max.y + delta.y)
+            };
+            band(b.min.x, start, b.max.x, end)
+        } else {
+            let (start, end) = if delta.x > zero {
+                region.add_rect(band(b.min.x, b.min.y, i.min.x + delta.x, b.max.y));
+                region.add_rect(band(i.max.x, b.min.y, b.max.x, b.max.y));
+                (i.min.x + delta.x, i.max.x)
+            } else {
+                region.add_rect(band(b.min.x, b.min.y, i.min.x, b.max.y));
+                region.add_rect(band(i.max.x + delta.x, b.min.y, b.max.x, b.max.y));
+                (i.min.x, i.max.x + delta.x)
+            };
+            band(start, b.min.y, end, b.max.y)
+        };
+        self.dirty_region = region;
+        if rect.is_empty() {
+            self.dirty_region.add_rect(outer);
+            return DirtyRegion::default();
+        }
+        self.shift.result = Some(ScrollShift { rect, delta });
+        outer.into()
     }
 
     /// Adds everything that each backdrop blur reading from `region` reads,
@@ -1181,6 +1686,16 @@ impl<T: ItemRenderer + ItemRendererFeatures> ItemRenderer for PartialRenderer<'_
 #[cfg(feature = "std")]
 std::thread_local! {
     static LAST_VISITED_ITEMS: Cell<usize> = const { Cell::new(0) };
+    static LAST_FRAME: RefCell<(DirtyRegion, Option<ScrollShift>)> = RefCell::default();
+}
+
+/// Tetogram: the region that the last [`PartialRenderingState::apply_dirty_region`] of this
+/// thread left to draw, and the pixels it moved (see [`PartialRenderer::enable_scroll_shift`]).
+/// For tests and benchmarks.
+#[cfg(feature = "std")]
+#[doc(hidden)]
+pub fn last_repaint() -> (DirtyRegion, Option<ScrollShift>) {
+    LAST_FRAME.with(|frame| frame.borrow().clone())
 }
 
 /// Tetogram: how many items the last [`PartialRenderingState::apply_dirty_region`] of this thread
@@ -1214,6 +1729,9 @@ impl PartialRenderingState {
 
     /// Compute the correct partial rendering region based on the components to be drawn, the bounding rectangles of
     /// changes items within, and the current repaint buffer type. Returns the computed dirty region just for this frame.
+    /// Tetogram: with pixels moved for a scroll (see [`PartialRenderer::enable_scroll_shift`]),
+    /// the region returned holds the moved pixels too (they changed), while the partial
+    /// renderer's dirty region (what's drawn) doesn't.
     /// The provided buffer_dirty_region specifies which area of the buffer is known to *additionally* require repainting,
     /// where `None` means that buffer is not known to be dirty beyond what applies to this frame (reused buffer).
     pub fn apply_dirty_region<T: ItemRenderer + ItemRendererFeatures>(
@@ -1238,8 +1756,12 @@ impl PartialRenderingState {
         // `mark_dirty_region` calls) only now: repeater instances are dropped by
         // `ensure_tree_instantiated` inside `draw_contents`, after the partial renderer
         // for the frame was already created.
-        partial_renderer.dirty_region =
-            partial_renderer.dirty_region.union(&self.force_dirty.take());
+        let force_dirty = self.force_dirty.take();
+        // Tetogram: pixels move only in a buffer that holds the previous frame as a whole.
+        let can_move = !self.force_screen_refresh.get()
+            && dirty_region_of_existing_buffer.as_ref().is_none_or(|r| r.iter().next().is_none());
+        let moved = partial_renderer.finish_scroll_shift(&force_dirty, can_move);
+        partial_renderer.dirty_region = partial_renderer.dirty_region.union(&force_dirty);
 
         if self.force_screen_refresh.take() {
             partial_renderer.dirty_region = screen_region.into();
@@ -1256,7 +1778,14 @@ impl PartialRenderingState {
         }
         .intersection(screen_region);
 
-        region_to_repaint
+        #[cfg(feature = "std")]
+        LAST_FRAME.with(|frame| {
+            *frame.borrow_mut() =
+                (partial_renderer.dirty_region.clone(), partial_renderer.shift.result)
+        });
+
+        // The moved pixels changed too.
+        region_to_repaint.union(&moved)
     }
 
     /// Add the specified region to the list of regions to include in the next rendering.

@@ -57,7 +57,7 @@ use i_slint_core::lengths::{
     LogicalBorderRadius, LogicalLength, LogicalPoint, LogicalRect, LogicalSize, LogicalVector,
     PhysicalPx, PointLengths, RectLengths, ScaleFactor, SizeLengths,
 };
-use i_slint_core::partial_renderer::{DirtyRegion, PartialRenderer};
+use i_slint_core::partial_renderer::{DirtyRegion, PartialRenderer, ScrollShift};
 use i_slint_core::renderer::RendererSealed;
 use i_slint_core::textlayout::{AbstractFont, FontMetrics, TextParagraphLayout};
 use i_slint_core::window::{WindowAdapter, WindowInner};
@@ -605,13 +605,19 @@ impl SoftwareRenderer {
             .draw_contents(|components, post_render| {
                 let logical_size = (size.cast() / factor).cast();
 
-                let dirty_region = self.compute_frame_dirty_region(
+                let (dirty_region, changed_region) = self.compute_frame_dirty_region(
                     &mut renderer,
                     components,
                     logical_size,
                     factor,
                     size,
+                    true,
                 );
+                // Tetogram: a scroll moves what's drawn already, see
+                // `PartialRenderer::enable_scroll_shift`.
+                if let Some(shift) = renderer.scroll_shift() {
+                    move_pixels(renderer.actual_renderer.processor.buffer, shift, factor);
+                }
 
                 renderer.actual_renderer.processor.dirty_region = dirty_region.clone();
                 if !renderer
@@ -658,7 +664,7 @@ impl SoftwareRenderer {
 
                 self.measure_frame_rendered(&mut renderer);
 
-                dirty_region
+                changed_region
             })
             .unwrap_or_default()
     }
@@ -672,6 +678,10 @@ impl SoftwareRenderer {
     ///
     /// For `SwappedBuffers`, `prev_frame_dirty` intentionally keeps the unexpanded region:
     /// the next frame starts from a superset of it and re-applies the expansion.
+    ///
+    /// Tetogram: with `can_move_pixels`, a `ReusedBuffer` frame may scroll a Flickable by moving
+    /// pixels (see `PartialRenderer::enable_scroll_shift`); the caller moves them. Returns the
+    /// region to draw, and the region that changed (the moved pixels too).
     fn compute_frame_dirty_region<T: ItemRenderer + ItemRendererFeatures>(
         &self,
         renderer: &mut PartialRenderer<'_, T>,
@@ -679,7 +689,9 @@ impl SoftwareRenderer {
         logical_size: LogicalSize,
         factor: ScaleFactor,
         size: PhysicalSize,
-    ) -> PhysicalRegion {
+        can_move_pixels: bool,
+    ) -> (PhysicalRegion, PhysicalRegion) {
+        let mut changed = None;
         match self.repaint_buffer_type.get() {
             RepaintBufferType::NewBuffer => {
                 // NewBuffer always redraws the full screen, so skip dirty region
@@ -688,12 +700,21 @@ impl SoftwareRenderer {
                 self.partial_rendering_state.clear_cache();
             }
             RepaintBufferType::ReusedBuffer => {
-                self.partial_rendering_state.apply_dirty_region(
+                if can_move_pixels
+                    && self.rotation.get() == RenderingRotation::NoRotation
+                    && self.dirty_region_alignment.get() == DirtyRegionAlignment::default()
+                {
+                    renderer.enable_scroll_shift(factor);
+                }
+                let changed_logical = self.partial_rendering_state.apply_dirty_region(
                     renderer,
                     components,
                     logical_size,
                     None,
                 );
+                if renderer.scroll_shift().is_some() {
+                    changed = Some(changed_logical.union(&renderer.dirty_region));
+                }
             }
             RepaintBufferType::SwappedBuffers => {
                 let dirty_region_for_this_frame = self.partial_rendering_state.apply_dirty_region(
@@ -715,6 +736,16 @@ impl SoftwareRenderer {
             size,
             alignment,
         );
+        let changed_region = match changed {
+            Some(changed) => to_physical_region(
+                &changed,
+                factor,
+                RotationInfo { orientation: rotation, screen_size: size },
+                size,
+                alignment,
+            ),
+            None => physical_region.clone(),
+        };
         if alignment != DirtyRegionAlignment::default()
             && self.repaint_buffer_type.get() != RepaintBufferType::NewBuffer
         {
@@ -725,7 +756,7 @@ impl SoftwareRenderer {
                 alignment,
             );
         }
-        physical_region
+        (physical_region, changed_region)
     }
     fn measure_frame_rendered(&self, renderer: &mut dyn ItemRenderer) {
         if let Some(metrics) = &self.rendering_metrics_collector {
@@ -1473,13 +1504,17 @@ fn prepare_scene(
     window.draw_contents(|components, post_render| {
         let logical_size = (size.cast() / factor).cast();
 
-        dirty_region = software_renderer.compute_frame_dirty_region(
-            &mut renderer,
-            components,
-            logical_size,
-            factor,
-            size,
-        );
+        dirty_region = software_renderer
+            .compute_frame_dirty_region(
+                &mut renderer,
+                components,
+                logical_size,
+                factor,
+                size,
+                // The lines go to a provider: what's drawn already can't be moved.
+                false,
+            )
+            .0;
 
         if let Some(gradient) = gradient_background {
             renderer.actual_renderer.draw_window_background_gradient(gradient);
@@ -1894,6 +1929,54 @@ fn gradient_commands(
         }
         Brush::SolidColor(color) => BrushFill::Solid(alpha_color(*color, alpha)),
         _ => BrushFill::Solid(alpha_color(brush.color(), alpha)),
+    }
+}
+
+/// Tetogram: moves the pixels of `shift` (see `PartialRenderer::enable_scroll_shift`) in a
+/// buffer that holds the previous frame, before the frame is drawn.
+#[allow(clippy::unnecessary_cast)] // Coord
+fn move_pixels<B: target_pixel_buffer::TargetPixelBuffer>(
+    buffer: &mut B,
+    shift: ScrollShift,
+    factor: ScaleFactor,
+) {
+    let scale = factor.get();
+    let device = |v: Coord| (v as f32 * scale).round() as i64;
+    let rect = shift.rect.to_box2d();
+    let (x0, y0, x1, y1) =
+        (device(rect.min.x), device(rect.min.y), device(rect.max.x), device(rect.max.y));
+    let (dx, dy) = (device(shift.delta.x), device(shift.delta.y));
+    let width = buffer.line_slice(0).len() as i64;
+    let lines = buffer.num_lines() as i64;
+    let within = |x: i64, y: i64| x >= 0 && y >= 0 && x <= width && y <= lines;
+    if x0 >= x1
+        || y0 >= y1
+        || !within(x0, y0)
+        || !within(x1, y1)
+        || !within(x0 - dx, y0 - dy)
+        || !within(x1 - dx, y1 - dy)
+    {
+        return;
+    }
+    let (x0, x1) = (x0 as usize, x1 as usize);
+    if dy != 0 {
+        let mut line = Vec::with_capacity(x1 - x0);
+        let mut copy = |y: i64| {
+            line.clear();
+            line.extend_from_slice(&buffer.line_slice((y - dy) as usize)[x0..x1]);
+            buffer.line_slice(y as usize)[x0..x1].copy_from_slice(&line);
+        };
+        // Lines are copied away from where they come from first.
+        if dy > 0 {
+            (y0..y1).rev().for_each(&mut copy);
+        } else {
+            (y0..y1).for_each(&mut copy);
+        }
+    } else if dx != 0 {
+        let from = (x0 as i64 - dx) as usize;
+        for y in y0..y1 {
+            buffer.line_slice(y as usize).copy_within(from..from + (x1 - x0), x0);
+        }
     }
 }
 
