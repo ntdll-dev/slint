@@ -149,6 +149,12 @@ pub trait GraphicsBackend {
     }
 }
 
+impl<R: femtovg::Renderer + TextureImporter> partial::StoreTexture for images::Texture<R> {
+    fn image_id(&self) -> femtovg::ImageId {
+        self.id
+    }
+}
+
 /// Use the FemtoVG renderer when implementing a custom Slint platform where you deliver events to
 /// Slint and want the scene to be rendered using OpenGL. The rendering is done using the [FemtoVG](https://github.com/femtovg/femtovg)
 /// library.
@@ -177,6 +183,10 @@ pub struct FemtoVGRenderer<B: GraphicsBackend> {
     resize_tracking: Cell<partial::ResizeTracking>,
     partial_debug: partial::DebugMode,
     frame_count: Cell<u32>,
+    /// Tetogram: the frame as drawn, kept in a texture of the window's size, see
+    /// [`partial::FrameStore`]. Frames repainted in part draw into it, and what changed (and
+    /// what the back buffer misses) is copied to the window.
+    frame_store: RefCell<partial::FrameStore<images::Texture<B::Renderer>>>,
     // Last field, so that it's dropped last and for example the OpenGL context exists and is current when destroying the FemtoVG canvas
     graphics_backend: B,
 }
@@ -204,6 +214,7 @@ impl<B: GraphicsBackend> FemtoVGRenderer<B> {
             resize_tracking: Default::default(),
             partial_debug: partial::DebugMode::from_env(),
             frame_count: Cell::new(0),
+            frame_store: Default::default(),
             graphics_backend,
         }
     }
@@ -293,6 +304,46 @@ impl<B: GraphicsBackend> FemtoVGRenderer<B> {
         let mut damage: Option<Vec<DamageRect>> = None;
         let mut history_pushed = false;
 
+        // Tetogram: the frame is drawn into the frame store, which always holds the previous
+        // frame (unlike a back buffer of any age), and copied to the window: what the back
+        // buffer misses costs a copy instead of drawing it again, and a scroll can move the
+        // pixels drawn already. Not with a notifier that draws (it draws into the window
+        // before the frame) or a rotated target. Frames of a resize go through it too (made
+        // anew at each size): drawn into a texture, an edge through pixel centres covers them
+        // on the other side than in the window, and every frame must be drawn the same way.
+        let use_store = partial_state.is_some()
+            && rotation_angle_degrees == 0.
+            && translation == (0., 0.)
+            && !self.rendering_notifier_may_draw.get()
+            && partial::frame_store_enabled_from_env();
+        let canvas_for_store = self.canvas.borrow().as_ref().cloned();
+        let store_target = match (use_store, &canvas_for_store) {
+            (true, Some(canvas)) => self.frame_store.borrow_mut().target_for(
+                surface_size.width,
+                surface_size.height,
+                |w, h| images::Texture::new_empty_on_gpu(canvas, w, h),
+            ),
+            _ => {
+                // A snapshot leaves the store alone.
+                if render_target == femtovg::RenderTarget::Screen {
+                    self.frame_store.borrow_mut().invalidate();
+                }
+                None
+            }
+        };
+        // The store holds the previous frame unless it was just made.
+        let store_holds_previous = store_target.as_ref().is_some_and(|(_, valid)| *valid);
+        let can_repaint_part = can_repaint_part && (store_target.is_none() || store_holds_previous);
+        // What the back buffer misses besides this frame's change, copied from the store; `None`
+        // copies all of it.
+        let copy_missed = store_target
+            .as_ref()
+            .filter(|_| can_repaint_part)
+            .and_then(|_| self.damage_history.borrow().region_for_age(buffer_age));
+        let draw_target =
+            store_target.as_ref().map_or(render_target, |(texture, _)| texture.as_render_target());
+        let mut copy_region: Option<DirtyRegion> = None;
+
         window_inner
             .draw_contents(|components, post_render| -> Result<(), PlatformError> {
                 // self.canvas is checked for being Some(...) at the beginning of this function
@@ -307,7 +358,7 @@ impl<B: GraphicsBackend> FemtoVGRenderer<B> {
                     // dpi / device pixel ratio as the anti-alias of femtovg needs that to draw text clearly.
                     // We need to care about that `ceil()` when calculating metrics.
                     femtovg_canvas.set_size(surface_size.width, surface_size.height, scale);
-                    select_render_target(&mut femtovg_canvas, render_target);
+                    select_render_target(&mut femtovg_canvas, draw_target);
                     femtovg_canvas.reset();
                     femtovg_canvas.rotate(rotation_angle_degrees.to_radians());
                     femtovg_canvas.translate(translation.0, translation.1);
@@ -338,7 +389,7 @@ impl<B: GraphicsBackend> FemtoVGRenderer<B> {
                     window,
                     window_size.width,
                     window_size.height,
-                    render_target,
+                    draw_target,
                 );
 
                 let render_scene = |item_renderer: &mut dyn ItemRenderer| {
@@ -389,6 +440,12 @@ impl<B: GraphicsBackend> FemtoVGRenderer<B> {
                         area.height,
                         clear_color,
                     );
+                    if store_target.is_some() {
+                        // Tetogram: a clear of part of a texture now and then leaves a block of
+                        // 2×2 pixels as it was (Mesa radeonsi); a fill doesn't. The clear above
+                        // still resets the stencil.
+                        partial::fill_exactly(&mut canvas.borrow_mut(), area, clear_color);
+                    }
                 };
 
                 let notify_before_rendering = || -> Result<(), PlatformError> {
@@ -403,7 +460,7 @@ impl<B: GraphicsBackend> FemtoVGRenderer<B> {
                         self.graphics_backend.submit_commands(commands);
 
                         femtovg_canvas.set_size(surface_size.width, surface_size.height, scale);
-                        select_render_target(&mut femtovg_canvas, render_target);
+                        select_render_target(&mut femtovg_canvas, draw_target);
                     }
                     self.with_graphics_api(|api| {
                         notifier_fn.notify(RenderingState::BeforeRendering, &api)
@@ -419,9 +476,21 @@ impl<B: GraphicsBackend> FemtoVGRenderer<B> {
                     let known_items = partial_state.cached_items();
                     let mut partial_renderer = partial_state.create_partial_renderer(item_renderer);
 
-                    let missed = can_repaint_part
-                        .then(|| self.damage_history.borrow().region_for_age(buffer_age))
-                        .flatten();
+                    // What the target misses besides this frame's change: the store nothing.
+                    let missed = if store_target.is_some() {
+                        can_repaint_part.then(DirtyRegion::default)
+                    } else {
+                        can_repaint_part
+                            .then(|| self.damage_history.borrow().region_for_age(buffer_age))
+                            .flatten()
+                    };
+                    if store_target.is_some() && missed.is_some() {
+                        let mut store = self.frame_store.borrow_mut();
+                        store.prepare_scratch(|w, h| images::Texture::new_empty_on_gpu(&canvas, w, h));
+                        if store.has_scratch() {
+                            partial_renderer.enable_scroll_shift(scale_factor);
+                        }
+                    }
 
                     let logical_window_size = i_slint_core::lengths::logical_size_from_api(
                         window_size.to_logical(window_inner.scale_factor()),
@@ -443,6 +512,12 @@ impl<B: GraphicsBackend> FemtoVGRenderer<B> {
                     ));
 
                     let mut history = self.damage_history.borrow_mut();
+                    if store_target.is_some() {
+                        copy_region = match (&missed, &copy_missed) {
+                            (Some(_), Some(copy_missed)) => Some(this_frame.union(copy_missed)),
+                            _ => None,
+                        };
+                    }
                     if missed.is_some() {
                         let repaint = partial::device_rects(
                             &partial_renderer.dirty_region,
@@ -502,6 +577,22 @@ impl<B: GraphicsBackend> FemtoVGRenderer<B> {
                         // Only a notifier that doesn't draw gets here, so it doesn't need to
                         // come after the clearing.
                         notify_before_rendering()?;
+                        if let (Some(shift), Some((texture, _))) =
+                            (partial_renderer.scroll_shift(), &store_target)
+                            && !self.frame_store.borrow().move_pixels(
+                                &mut canvas.borrow_mut(),
+                                texture,
+                                partial::device_shift(shift, scale_factor),
+                            )
+                        {
+                            // Unexpected: draw all of it.
+                            passes = vec![partial::DeviceRect {
+                                x: 0,
+                                y: 0,
+                                width: surface_size.width,
+                                height: surface_size.height,
+                            }];
+                        }
                         for pass in &passes {
                             // Each pass makes everything in its rectangle anew, and nothing
                             // else, so where passes overlap the later one just repeats it.
@@ -552,6 +643,29 @@ impl<B: GraphicsBackend> FemtoVGRenderer<B> {
                     if let Some(collector) = &self.rendering_metrics_collector.borrow().as_ref() {
                         collector.measure_frame_rendered(&mut item_renderer, metrics);
                     }
+                }
+
+                if let Some((texture, _)) = &store_target {
+                    // The frame goes from the store to the window: what changed and what the
+                    // back buffer misses, or all of it.
+                    let rects = match &copy_region {
+                        Some(region) => partial::device_rects(
+                            region,
+                            scale_factor,
+                            surface_size.width,
+                            surface_size.height,
+                        ),
+                        None => vec![partial::DeviceRect {
+                            x: 0,
+                            y: 0,
+                            width: surface_size.width,
+                            height: surface_size.height,
+                        }],
+                    };
+                    let mut canvas = canvas.borrow_mut();
+                    canvas.set_render_target(render_target);
+                    partial::copy_image(&mut canvas, texture.id, &rects, (0, 0));
+                    self.frame_store.borrow_mut().frame_drawn();
                 }
 
                 if self.partial_debug == partial::DebugMode::Outline && !passes.is_empty() {
@@ -638,6 +752,7 @@ impl<B: GraphicsBackend> FemtoVGRenderer<B> {
         self.rendering_first_time.set(true);
         // A new context comes with a new surface, whose buffers hold nothing yet.
         self.damage_history.borrow_mut().reset();
+        *self.frame_store.borrow_mut() = Default::default();
     }
 }
 
@@ -688,6 +803,7 @@ impl<B: GraphicsBackend> RendererSealed for FemtoVGRenderer<B> {
         self.last_frame_geometry.set(None);
         self.graphics_backend
             .with_graphics_api(|_| {
+                self.frame_store.borrow_mut().invalidate();
                 self.graphics_cache.clear_all();
                 self.layer_cache.clear_all();
                 self.texture_cache.borrow_mut().clear();
@@ -798,6 +914,8 @@ impl<B: GraphicsBackend> FemtoVGRendererExt for FemtoVGRenderer<B> {
             self.layer_cache.clear_all();
             self.texture_cache.borrow_mut().clear();
             self.box_shadow_cache.clear();
+            // The store's textures go with the context.
+            *self.frame_store.borrow_mut() = Default::default();
         })?;
 
         self.text_layout_cache.clear_all();

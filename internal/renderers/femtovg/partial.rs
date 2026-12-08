@@ -8,9 +8,11 @@
 //! so it misses the changes of the `n - 1` frames since, which [`DamageHistory`] remembers, and
 //! of this frame. Everything else in it is up to date and is left alone.
 
+use std::rc::Rc;
+
 use i_slint_core::graphics::euclid;
 use i_slint_core::lengths::{LogicalRect, ScaleFactor};
-use i_slint_core::partial_renderer::DirtyRegion;
+use i_slint_core::partial_renderer::{DirtyRegion, ScrollShift};
 
 /// The regions that changed in the last few presented frames, newest first.
 #[derive(Default)]
@@ -231,6 +233,196 @@ pub fn plan_passes(rects: &[DeviceRect]) -> Vec<DeviceRect> {
     } else {
         rects.to_vec()
     }
+}
+
+/// Whether frames are drawn through the frame store, from `SLINT_FEMTOVG_FRAME_STORE` (`0`
+/// turns it off: the back buffer is repainted where it misses something, as before).
+pub fn frame_store_enabled_from_env() -> bool {
+    !matches!(
+        std::env::var("SLINT_FEMTOVG_FRAME_STORE").as_deref(),
+        Ok("0") | Ok("false") | Ok("off")
+    )
+}
+
+/// A texture that the frame store keeps.
+pub trait StoreTexture {
+    fn image_id(&self) -> femtovg::ImageId;
+}
+
+/// The frame as drawn, kept in a texture of the window's size between frames.
+///
+/// A back buffer of age `n` misses the changes of `n` frames; drawing them again costs as much
+/// CPU as drawing them the first time. The store always holds the previous frame: each frame
+/// draws only its change into it, and copies to the back buffer its change and what the buffer
+/// misses, which costs the GPU a copy. And as the store holds the previous frame, a scroll can
+/// move the pixels drawn already (see `PartialRenderer::enable_scroll_shift`), whatever the
+/// age of the back buffer.
+pub struct FrameStore<T> {
+    /// The texture and its size.
+    frame: Option<(Rc<T>, (u32, u32))>,
+    /// A texture of the same size to move pixels through.
+    scratch: Option<(Rc<T>, (u32, u32))>,
+    /// Whether `frame` holds the last frame, drawn whole.
+    valid: bool,
+}
+
+impl<T> Default for FrameStore<T> {
+    fn default() -> Self {
+        Self { frame: None, scratch: None, valid: false }
+    }
+}
+
+impl<T: StoreTexture> FrameStore<T> {
+    /// The texture to draw a frame of `width` × `height` into (made with `make` when there's
+    /// none of that size), and whether it holds the previous frame. It doesn't hold a frame
+    /// anymore until [`Self::frame_drawn`].
+    pub fn target_for(
+        &mut self,
+        width: u32,
+        height: u32,
+        make: impl FnOnce(u32, u32) -> Option<Rc<T>>,
+    ) -> Option<(Rc<T>, bool)> {
+        if self.frame.as_ref().map(|(_, size)| *size) != Some((width, height)) {
+            self.frame = None;
+            self.scratch = None;
+            self.valid = false;
+            self.frame = make(width, height).map(|texture| (texture, (width, height)));
+        }
+        let frame = self.frame.as_ref()?.0.clone();
+        Some((frame, std::mem::replace(&mut self.valid, false)))
+    }
+
+    /// The texture holds the frame just drawn.
+    pub fn frame_drawn(&mut self) {
+        self.valid = self.frame.is_some();
+    }
+
+    /// Frames aren't drawn through the store: frees its textures.
+    pub fn invalidate(&mut self) {
+        *self = Self::default();
+    }
+
+    /// Makes the scratch texture that [`Self::move_pixels`] moves pixels through (a texture
+    /// can't be read and drawn into at once), of the size of the frame, with `make`.
+    pub fn prepare_scratch(&mut self, make: impl FnOnce(u32, u32) -> Option<Rc<T>>) {
+        let Some((_, size)) = self.frame else { return };
+        if self.scratch.as_ref().map(|(_, size)| *size) != Some(size) {
+            self.scratch = None;
+            self.scratch = make(size.0, size.1).map(|texture| (texture, size));
+        }
+    }
+
+    /// Whether [`Self::prepare_scratch`] made the scratch texture.
+    pub fn has_scratch(&self) -> bool {
+        self.scratch.is_some()
+    }
+
+    /// Moves the pixels of `shift` in `frame` (the store's texture). Returns `false` when it
+    /// can't (no scratch texture): the frame has to be drawn whole then.
+    #[must_use]
+    pub fn move_pixels<R: femtovg::Renderer>(
+        &self,
+        canvas: &mut femtovg::Canvas<R>,
+        frame: &T,
+        shift: DeviceShift,
+    ) -> bool {
+        let (Some((scratch, scratch_size)), Some((stored, size))) = (&self.scratch, &self.frame)
+        else {
+            return false;
+        };
+        if scratch_size != size || stored.image_id() != frame.image_id() {
+            return false;
+        }
+        let DeviceShift { rect, dx, dy } = shift;
+        let source = DeviceRect {
+            x: (rect.x as i64 - dx as i64) as u32,
+            y: (rect.y as i64 - dy as i64) as u32,
+            width: rect.width,
+            height: rect.height,
+        };
+        // Drawing goes on into the frame afterwards.
+        canvas.set_render_target(femtovg::RenderTarget::Image(scratch.image_id()));
+        copy_image(canvas, frame.image_id(), &[source], (0, 0));
+        canvas.set_render_target(femtovg::RenderTarget::Image(frame.image_id()));
+        copy_image(canvas, scratch.image_id(), &[rect], (dx, dy));
+        true
+    }
+}
+
+/// A scroll's pixels to move, in device pixels: each pixel of `rect` takes the value of the
+/// pixel `dx`, `dy` before it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct DeviceShift {
+    pub rect: DeviceRect,
+    pub dx: i32,
+    pub dy: i32,
+}
+
+/// The device pixels of `shift`. Its rectangle and distance are on device pixel boundaries.
+#[allow(clippy::unnecessary_cast)] // `Coord` is an integer with `slint_int_coord`
+pub fn device_shift(shift: ScrollShift, scale_factor: ScaleFactor) -> DeviceShift {
+    let scale = scale_factor.get();
+    let device = |v: f32| (v * scale).round();
+    let b = shift.rect.to_box2d();
+    let (x0, y0) = (device(b.min.x as f32).max(0.), device(b.min.y as f32).max(0.));
+    let (x1, y1) = (device(b.max.x as f32).max(x0), device(b.max.y as f32).max(y0));
+    DeviceShift {
+        rect: DeviceRect {
+            x: x0 as u32,
+            y: y0 as u32,
+            width: (x1 - x0) as u32,
+            height: (y1 - y0) as u32,
+        },
+        dx: device(shift.delta.x as f32) as i32,
+        dy: device(shift.delta.y as f32) as i32,
+    }
+}
+
+/// Sets the pixels of `rect` of the current render target to `color`, exactly.
+pub fn fill_exactly<R: femtovg::Renderer>(
+    canvas: &mut femtovg::Canvas<R>,
+    rect: DeviceRect,
+    color: femtovg::Color,
+) {
+    canvas.save();
+    canvas.reset();
+    canvas.global_composite_operation(femtovg::CompositeOperation::Copy);
+    let mut paint = femtovg::Paint::color(color);
+    paint.set_anti_alias(false);
+    let mut path = femtovg::Path::new();
+    path.rect(rect.x as f32, rect.y as f32, rect.width as f32, rect.height as f32);
+    canvas.fill_path(&path, &paint);
+    canvas.restore();
+}
+
+/// Copies the pixels of `rects` of the image `source` to the current render target, at the same
+/// place moved by `offset`: exactly, replacing what's there.
+pub fn copy_image<R: femtovg::Renderer>(
+    canvas: &mut femtovg::Canvas<R>,
+    source: femtovg::ImageId,
+    rects: &[DeviceRect],
+    offset: (i32, i32),
+) {
+    let Ok((width, height)) = canvas.image_size(source) else { return };
+    canvas.save();
+    canvas.reset();
+    canvas.global_composite_operation(femtovg::CompositeOperation::Copy);
+    let mut paint = femtovg::Paint::image(
+        source,
+        offset.0 as f32,
+        offset.1 as f32,
+        width as f32,
+        height as f32,
+        0.,
+        1.,
+    );
+    paint.set_anti_alias(false);
+    for rect in rects {
+        let mut path = femtovg::Path::new();
+        path.rect(rect.x as f32, rect.y as f32, rect.width as f32, rect.height as f32);
+        canvas.fill_path(&path, &paint);
+    }
+    canvas.restore();
 }
 
 #[cfg(test)]

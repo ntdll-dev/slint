@@ -7,6 +7,10 @@
 //!
 //! The buffers are EGL pbuffers on an EGL device (Mesa's surfaceless platform, no window
 //! system). Without one the test passes without drawing, unless `SLINT_TEST_REQUIRE_EGL` is set.
+//!
+//! Tetogram: scrolls that move the pixels drawn already (`PartialRenderer::enable_scroll_shift`,
+//! through the frame store) are checked the same way, and `scroll_frame_cost` (ignored) measures
+//! the CPU time of scroll frames.
 
 #![cfg(all(feature = "opengl", target_os = "linux"))]
 
@@ -30,6 +34,8 @@ use slint::{ComponentHandle, Image, Rgba8Pixel, SharedPixelBuffer};
 
 slint::slint! {
     #[edition = "1.19"]
+    import { AnchoredListView } from "std-widgets.slint";
+
     export component Scene inherits Window {
         background: #f4f4f0;
         in property <length> box-x: 10px;
@@ -147,10 +153,138 @@ slint::slint! {
             background: #00000060;
         }
     }
+
+    // Tetogram: Flickables scrolled over one colour and over a gradient, with a badge over one.
+    export component ScrollScene inherits Window {
+        background: #f4f4f0;
+        in property <length> plain-y;
+        in-out property <length> list-y <=> list.content-y;
+        in property <bool> wallpaper;
+        in property <length> badge-y: 120px;
+        in property <string> label;
+
+        Rectangle {
+            x: 6px;
+            y: 8.5px;
+            width: 110px;
+            height: 150.4px;
+            background: white;
+            if root.wallpaper: Rectangle {
+                background: @linear-gradient(170deg, #ffffff 0%, #8899cc 100%);
+            }
+            Flickable {
+                content-y: root.plain-y;
+                content-height: 1200px;
+                for i in 40: Rectangle {
+                    x: 3px;
+                    y: i * 29px + 2px;
+                    width: 100px;
+                    height: 26px;
+                    background: Math.mod(i, 4) == 0 ? #3080ff40 : transparent;
+                    border-radius: 5px;
+                    Text {
+                        x: 4px;
+                        text: "Line " + i + (i == 5 ? root.label : "");
+                        font-size: 11px;
+                        color: #222;
+                    }
+                }
+            }
+            Rectangle {
+                x: 70px;
+                y: root.badge-y;
+                width: 24px;
+                height: 24px;
+                border-radius: 12px;
+                background: #e04040;
+            }
+        }
+        Rectangle {
+            x: 122px;
+            y: 8px;
+            width: 112px;
+            height: 170px;
+            background: #fffff8;
+            list := AnchoredListView {
+                stick-to-end: false;
+                align-to-end: false;
+                for r in 80: Rectangle {
+                    height: 20px + Math.mod(r, 3) * 7px;
+                    Text {
+                        x: 4px;
+                        text: "Message " + r;
+                        font-size: 10px;
+                        color: #333;
+                    }
+                }
+            }
+        }
+    }
+
+    // Tetogram: a messenger-like window for `scroll_frame_cost`: a chat list and a history of
+    // wrapped messages in bubbles.
+    export struct BenchMessage { text: string, time: string, out: bool }
+
+    export component BenchScene inherits Window {
+        background: #ffffff;
+        in property <[BenchMessage]> messages;
+        in property <int> chats;
+        in property <bool> wallpaper;
+        in-out property <length> history-y <=> history.content-y;
+
+        chat-list := AnchoredListView {
+            x: 0px;
+            width: 360px;
+            stick-to-end: false;
+            align-to-end: false;
+            for i in root.chats: Rectangle {
+                height: 62px;
+                Rectangle {
+                    x: 10px; y: 7px; width: 48px; height: 48px; border-radius: 24px;
+                    background: hsv(Math.mod(i * 37, 360), 0.5, 0.9);
+                    Text { text: "AB"; color: white; font-size: 16px; }
+                }
+                Text { x: 68px; y: 9px; width: 200px; text: "Chat number " + i; font-size: 14px; font-weight: 600; overflow: elide; }
+                Text { x: 68px; y: 33px; width: 240px; text: "The last message of the chat, cut short"; font-size: 13px; color: #778; overflow: elide; }
+                Text { x: 300px; y: 9px; width: 50px; text: "12:34"; font-size: 11px; color: #99a; horizontal-alignment: right; }
+            }
+        }
+        Rectangle { x: 360px; width: 1px; background: #dde; }
+        Rectangle {
+            x: 361px;
+            width: parent.width - 361px;
+            background: #e6ebee;
+            if root.wallpaper: Rectangle {
+                background: @linear-gradient(160deg, #dbe8c8 0%, #9fbf9a 100%);
+            }
+            history := AnchoredListView {
+                stick-to-end: false;
+                for message in root.messages: Rectangle {
+                    height: bubble.height + 8px;
+                    bubble := Rectangle {
+                        x: message.out ? parent.width - self.width - 16px : 16px;
+                        y: 4px;
+                        width: 420px;
+                        height: text.preferred-height + 26px;
+                        border-radius: 12px;
+                        background: message.out ? #effdde : #ffffff;
+                        text := Text {
+                            x: 10px; y: 6px; width: 400px;
+                            text: message.text;
+                            wrap: word-wrap;
+                            font-size: 14px;
+                            color: #000;
+                        }
+                        Text { x: parent.width - 50px; y: parent.height - 18px; text: message.time; font-size: 11px; color: #6a8; }
+                    }
+                }
+            }
+        }
+    }
 }
 
-const MAX_WIDTH: u32 = 320;
-const MAX_HEIGHT: u32 = 240;
+const MAX_WIDTH: u32 = 1280;
+const MAX_HEIGHT: u32 = 800;
 
 /// What the test reads back from each presented frame.
 #[derive(Default)]
@@ -169,6 +303,8 @@ struct SwapChainState {
     last_presented: RefCell<Vec<Option<u64>>>,
     /// The window size, to read that much back.
     size: Cell<(u32, u32)>,
+    /// Read back only a pixel (to wait for the GPU as a swap would), for `scroll_frame_cost`.
+    read_one_pixel: Cell<bool>,
     presented: RefCell<Option<Presented>>,
 }
 
@@ -228,7 +364,7 @@ impl PbufferSwapChain {
 
     fn present(&self, damage: Option<Vec<DamageRect>>) {
         let state = &self.state;
-        let (width, height) = state.size.get();
+        let (width, height) = if state.read_one_pixel.get() { (1, 1) } else { state.size.get() };
         let mut pixels = vec![0u8; (width * height * 4) as usize];
         unsafe {
             self.gl.bind_framebuffer(glow::FRAMEBUFFER, None);
@@ -465,12 +601,14 @@ fn run(platform: &TestPlatform, buffers: usize, notifier: Notifier) -> usize {
             .zip(expected.chunks_exact(4))
             .enumerate()
             .filter(|(_, (a, b))| a.iter().zip(b.iter()).any(|(a, b)| a.abs_diff(*b) > 2))
-            .map(|(i, _)| (i as u32 % size.width, i as u32 / size.width))
+            .map(|(i, (a, b))| {
+                (i as u32 % size.width, i as u32 / size.width, a.to_vec(), b.to_vec())
+            })
             .collect::<Vec<_>>();
         assert!(
             mismatches.is_empty(),
             "{buffers} buffer(s), {notifier:?}, step {step} (buffer age {}, damage {:?}): \
-             {} pixels differ from a full repaint, first at {:?}",
+             {} pixels differ from a full repaint (x, y, drawn, expected), first at {:?}",
             presented.age,
             presented.damage,
             mismatches.len(),
@@ -520,5 +658,205 @@ fn partial_frames_equal_full_frames() {
 
         let partial = run(platform, 2, Notifier::Drawing);
         assert_eq!(partial, 0, "a notifier that may draw must get full frames");
+    });
+}
+
+/// Draws a frame of a scene through the partial renderer and compares it with a full repaint.
+/// Returns whether it moved pixels and the share of the window it repainted.
+fn scroll_frame(
+    window: &TestWindow,
+    state: &SwapChainState,
+    snapshot: &dyn Fn() -> SharedPixelBuffer<Rgba8Pixel>,
+    what: &str,
+) -> (bool, f32) {
+    let size = window.size.get();
+    state.size.set((size.width, size.height));
+    window.renderer.render().unwrap();
+    let (region, shift) = i_slint_core::partial_renderer::last_repaint();
+    let presented = state.presented.borrow_mut().take().expect("a frame was presented");
+    let expected = snapshot();
+    let expected = expected.as_bytes();
+    let mismatches = presented
+        .pixels
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(expected.as_chunks::<4>().0)
+        .enumerate()
+        .filter(|(_, (a, b))| a.iter().zip(b.iter()).any(|(a, b)| a.abs_diff(*b) > 2))
+        .map(|(i, _)| (i as u32 % size.width, i as u32 / size.width))
+        .collect::<Vec<_>>();
+    assert!(
+        mismatches.is_empty(),
+        "{what} (buffer age {}, damage {:?}): {} pixels differ from a full repaint, first at {:?}",
+        presented.age,
+        presented.damage,
+        mismatches.len(),
+        &mismatches[..mismatches.len().min(8)],
+    );
+    let scale = window.window.scale_factor();
+    let area: f32 = region.iter().map(|b| b.area()).sum::<f32>() * scale * scale;
+    (shift.is_some(), area / (size.width * size.height) as f32)
+}
+
+#[test]
+fn scrolled_frames_equal_full_frames() {
+    PLATFORM.with(|handle| {
+        let platform = handle.0;
+        if PbufferSwapChain::new(1, Rc::default()).is_none() {
+            assert!(
+                std::env::var_os("SLINT_TEST_REQUIRE_EGL").is_none(),
+                "no EGL device with pbuffers"
+            );
+            eprintln!("skipped: no EGL device with pbuffers");
+            return;
+        }
+        for buffers in 1..=3 {
+            let state = Rc::new(SwapChainState::default());
+            *platform.next.borrow_mut() = Some(NextWindow { buffers, state: state.clone() });
+            let scene = ScrollScene::new().unwrap();
+            let window = platform.last.borrow().clone().unwrap();
+            window.set_size(PhysicalSize::new(240, 190).into());
+            let snapshot = || scene.window().take_snapshot().unwrap();
+            let frame = |what: &str| scroll_frame(&window, &state, &snapshot, what);
+            let mut moved_frames = 0;
+            // Only a scroll: the strip it uncovers (and the scroll bar of the list) is repainted,
+            // much less than the visible area (36% and 37% of the window). With more changes
+            // the region (of three rectangles at most) may grow to cover their bounds.
+            let mut count = |(moved, share): (bool, f32), what: &str, only_scroll: bool| {
+                if moved {
+                    moved_frames += 1;
+                    if only_scroll {
+                        assert!(share < 0.2, "{buffers} buffer(s), {what}: repainted {share}");
+                    }
+                }
+                moved
+            };
+
+            frame("first frame");
+            frame("second frame");
+            for (step, y) in [-10., -3., -31., -45., -50.].into_iter().enumerate() {
+                scene.set_plain_y(y);
+                if step == 2 {
+                    scene.set_label(" changed".into());
+                }
+                if step == 3 {
+                    scene.set_badge_y(100.);
+                }
+                let what = format!("plain step {step}");
+                let result = frame(&what);
+                count(result, &what, step < 2 || step == 4);
+            }
+            scene.set_plain_y(-50.5);
+            assert!(!frame("half a pixel").0);
+            for (step, y) in [-20., -33., -90., -60., -61.].into_iter().enumerate() {
+                scene.set_list_y(y);
+                let what = format!("list step {step}");
+                let result = frame(&what);
+                count(result, &what, true);
+            }
+            scene.set_wallpaper(true);
+            frame("wallpaper shown");
+            scene.set_plain_y(-80.5);
+            assert!(!frame("over a gradient").0, "a scroll over a gradient can't move pixels");
+            scene.set_plain_y(-90.5);
+            frame("over a gradient again");
+            window.window.dispatch_event(WindowEvent::ScaleFactorChanged { scale_factor: 1.25 });
+            frame("scale factor 1.25");
+            scene.set_wallpaper(false);
+            frame("wallpaper hidden");
+            for (step, y) in [-100., -104., -96.8, -88.8].into_iter().enumerate() {
+                scene.set_list_y(y);
+                let what = format!("list at 1.25, step {step}");
+                let result = frame(&what);
+                count(result, &what, true);
+            }
+            eprintln!("{buffers} buffer(s): {moved_frames} scroll frames moved pixels");
+            assert!(
+                moved_frames >= 10,
+                "{buffers} buffer(s): only {moved_frames} frames moved pixels"
+            );
+        }
+    });
+}
+
+/// The CPU time of the frames of a scroll through a long history over one colour (and with
+/// `BENCH_WALLPAPER=1` over a gradient), at 1280×800 with a swap chain of `BENCH_BUFFERS`
+/// (default 3) buffers. Compare with `SLINT_SCROLL_SHIFT=0` (the frame store without moving
+/// pixels) and `SLINT_FEMTOVG_FRAME_STORE=0` (as before: no store, no moved pixels):
+/// `cargo test -p i-slint-renderer-femtovg --release --test partial_rendering -- --ignored --nocapture`
+#[test]
+#[ignore]
+fn scroll_frame_cost() {
+    PLATFORM.with(|handle| {
+        let platform = handle.0;
+        let buffers = std::env::var("BENCH_BUFFERS").ok().and_then(|b| b.parse().ok()).unwrap_or(3);
+        let state = Rc::new(SwapChainState::default());
+        state.read_one_pixel.set(true);
+        *platform.next.borrow_mut() = Some(NextWindow { buffers, state: state.clone() });
+        let scene = BenchScene::new().unwrap();
+        let window = platform.last.borrow().clone().unwrap();
+        window.set_size(PhysicalSize::new(MAX_WIDTH, MAX_HEIGHT).into());
+        state.size.set((MAX_WIDTH, MAX_HEIGHT));
+        scene.set_wallpaper(std::env::var_os("BENCH_WALLPAPER").is_some());
+        scene.set_chats(300);
+        let words = [
+            "lorem",
+            "ipsum",
+            "dolor",
+            "sit",
+            "amet",
+            "consectetur",
+            "adipiscing",
+            "elit",
+            "sed",
+            "do",
+        ];
+        let messages: Vec<BenchMessage> = (0..300)
+            .map(|i: usize| BenchMessage {
+                text: (0..(5 + i * 7 % 40))
+                    .map(|w| words[(i + w * 3) % words.len()])
+                    .collect::<Vec<_>>()
+                    .join(" ")
+                    .into(),
+                time: format!("{:02}:{:02}", i / 60 % 24, i % 60).into(),
+                out: i.is_multiple_of(3),
+            })
+            .collect();
+        scene.set_messages(Rc::new(slint::VecModel::from(messages)).into());
+        let cpu_ns = || -> u64 {
+            std::fs::read_to_string("/proc/thread-self/schedstat")
+                .ok()
+                .and_then(|s| s.split_whitespace().next().and_then(|n| n.parse().ok()))
+                .unwrap_or(0)
+        };
+        let mut y = -2000.;
+        scene.set_history_y(y);
+        for _ in 0..30 {
+            window.renderer.render().unwrap();
+        }
+        let frames = 600;
+        let (mut moved, mut share, mut visited) = (0, 0., 0);
+        let cpu = cpu_ns();
+        let wall = std::time::Instant::now();
+        for frame in 0..frames {
+            // 4 px a frame, down and back up.
+            y += if frame / 150 % 2 == 0 { -4. } else { 4. };
+            scene.set_history_y(y);
+            window.renderer.render().unwrap();
+            let (region, shift) = i_slint_core::partial_renderer::last_repaint();
+            moved += shift.is_some() as u32;
+            share += region.iter().map(|b| b.area()).sum::<f32>() / (MAX_WIDTH * MAX_HEIGHT) as f32;
+            visited += i_slint_core::partial_renderer::last_visited_items();
+        }
+        let cpu = (cpu_ns() - cpu) as f64 / frames as f64 / 1e6;
+        let wall = wall.elapsed().as_secs_f64() * 1e3 / frames as f64;
+        eprintln!(
+            "scroll, {buffers} buffer(s){}: {cpu:.3} ms CPU / {wall:.3} ms wall per frame, \
+             {moved} of {frames} frames moved pixels, {:.1}% repainted, {} items visited per frame",
+            if std::env::var_os("BENCH_WALLPAPER").is_some() { ", over a gradient" } else { "" },
+            share * 100. / frames as f32,
+            visited / frames,
+        );
     });
 }
