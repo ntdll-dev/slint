@@ -2075,6 +2075,13 @@ impl WindowInner {
         window_adapter.request_redraw();
     }
 
+    /// Tetogram: where the next frame draws the image overlays, over everything.
+    pub(crate) fn image_overlay_rects(&self) -> impl Iterator<Item = LogicalRect> + '_ {
+        [&self.drag_image_overlay, &self.cursor_image_overlay]
+            .into_iter()
+            .filter_map(|overlay| overlay.borrow().as_ref().map(|overlay| overlay.rect))
+    }
+
     fn render_image_overlay(
         overlay: &RefCell<Option<ImageOverlay>>,
         item_renderer: &mut dyn crate::item_rendering::ItemRenderer,

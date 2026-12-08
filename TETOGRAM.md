@@ -54,6 +54,7 @@ This is a fork of [Slint](https://github.com/slint-ui/slint) used by
 - `perf(core): a scroll over one colour moves the pixels drawn already and repaints the uncovered strip, what changed and what's drawn over the list (software renderer with a reused buffer; SLINT_SCROLL_SHIFT=0 turns it off)`
 - `perf(femtovg): frames drawn through a frame store (a texture holding the previous frame: the back buffer gets a copy of what it misses), scrolls move its pixels (SLINT_FEMTOVG_FRAME_STORE=0 turns it off)`
 - `fix(core): moved pixels repaint rows the content moved past (an AnchoredListView keeping its anchor while rows load above), edge pixels at fractional scales and layer subtrees count as drawn; FemtoVG draws whole after an untracked frame, without the store when the window is larger than a texture`
+- `fix(core): the drag image and the cursor a renderer draws stay over a scroll that moves pixels; FemtoVG doesn't take the change of a frame after an untracked one for what its back buffers miss`
 
 ## winit 0.31
 

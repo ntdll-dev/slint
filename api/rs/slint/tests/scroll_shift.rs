@@ -30,6 +30,8 @@ slint::slint! {
         in property <int> tint-row: -1;
         in property <[int]> rows;
         in property <bool> layers-behind;
+        in property <image> drag-picture;
+        pure callback string-to-transfer(string) -> data-transfer;
 
         // A plain Flickable over a white rectangle, a gradient between them on demand, and a
         // badge over it.
@@ -103,6 +105,19 @@ slint::slint! {
                 border-radius: 12px;
                 background: #e04040;
             }
+        }
+
+        // Below it, a DragArea with an image that follows the pointer during a drag.
+        DragArea {
+            x: 0px;
+            y: 165px;
+            width: 120px;
+            height: 30px;
+            data: root.string-to-transfer("a message");
+            allow-copy: true;
+            drag-image: root.drag-picture;
+            drag-image-offset-x: 12;
+            drag-image-offset-y: 12;
         }
 
         // An AnchoredListView (rows laid out by the runtime) with its scroll bar.
@@ -419,6 +434,56 @@ fn scrolled_frames_equal_full_frames() {
         pair.change(|s| s.set_list_y(y));
         pair.frame(&format!("list at 1.25, step {step}"));
     }
+}
+
+/// The image dragged from a DragArea, drawn over everything past the item tree, stays where the
+/// pointer is while the Flickable under it scrolls (as when dragging a message over a chat that
+/// scrolls), and so does the cursor a renderer draws.
+#[test]
+fn drag_image_over_a_scroll_equals_full_frames() {
+    use slint::platform::PointerEventButton;
+    let rows = Rc::new(VecModel::from((0..80).collect::<Vec<i32>>()));
+    let picture = {
+        let mut buffer = slint::SharedPixelBuffer::<Rgb8Pixel>::new(24, 24);
+        for (i, pixel) in buffer.make_mut_slice().iter_mut().enumerate() {
+            *pixel = Rgb8Pixel::new((i * 7 % 256) as u8, 40, 200);
+        }
+        slint::Image::from_rgb8(buffer)
+    };
+    let mut pair = Pair::new(
+        || Scene::new().unwrap(),
+        |s| {
+            s.set_rows(rows.clone().into());
+            s.set_drag_picture(picture.clone());
+            s.on_string_to_transfer(Into::into);
+        },
+    );
+    pair.frame("first frame");
+    let event = |pair: &Pair<Scene>, event: WindowEvent| {
+        pair.change(|s| s.window().dispatch_event(event.clone()))
+    };
+    let at = |x, y| slint::LogicalPosition::new(x, y);
+    event(
+        &pair,
+        WindowEvent::PointerPressed { position: at(20., 175.), button: PointerEventButton::Left },
+    );
+    event(&pair, WindowEvent::PointerMoved { position: at(24., 190.) });
+    event(&pair, WindowEvent::PointerMoved { position: at(60., 80.) });
+    pair.frame("dragging over the list");
+    for (step, y) in [-10., -20., -14., -30.].into_iter().enumerate() {
+        pair.change(|s| s.set_plain_y(y));
+        let (_, moved) = pair.frame(&format!("scroll under the drag image, step {step}"));
+        assert!(moved, "step {step}: the scroll moves pixels");
+    }
+    event(&pair, WindowEvent::PointerMoved { position: at(70., 100.) });
+    pair.change(|s| s.set_plain_y(-40.));
+    pair.frame("the drag image and the list moving");
+    event(
+        &pair,
+        WindowEvent::PointerReleased { position: at(70., 100.), button: PointerEventButton::Left },
+    );
+    pair.change(|s| s.set_plain_y(-44.));
+    pair.frame("drag over");
 }
 
 /// Rows loaded above the anchor of an AnchoredListView (and removed there) move its content

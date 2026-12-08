@@ -928,6 +928,16 @@ fn frames_after_an_untracked_resize_equal_full_frames() {
             frame("scroll after that");
             scene.set_plain_y(-26.);
             assert!(frame("scroll back").0, "{buffers} buffer(s): scrolls move pixels again");
+            // A change drawn only in an untracked frame and taken back in the next one: a back
+            // buffer that holds the untracked frame misses that change.
+            window.window.dispatch_event(WindowEvent::ScaleFactorChanged { scale_factor: 1. });
+            window.set_size(PhysicalSize::new(250, 190).into());
+            scene.set_plain_y(-40.);
+            frame("untracked resize with another scroll");
+            scene.set_plain_y(-26.);
+            frame("the scroll taken back");
+            frame("nothing changed");
+            frame("nothing changed again");
         }
     });
 }

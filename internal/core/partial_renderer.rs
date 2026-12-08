@@ -1389,11 +1389,20 @@ impl<'a, T: ItemRenderer + ItemRendererFeatures> PartialRenderer<'a, T> {
     /// the region whose pixels moved, which changed too.
     fn finish_scroll_shift(&mut self, force_dirty: &DirtyRegion, can_move: bool) -> DirtyRegion {
         self.shift.result = None;
-        let (Some(scroll), Some(scale)) = (self.shift.scroll.take(), self.shift.scale) else {
+        let (Some(mut scroll), Some(scale)) = (self.shift.scroll.take(), self.shift.scale) else {
             return DirtyRegion::default();
         };
         let after = core::mem::take(&mut self.dirty_region);
         let (outer, inner) = scroll.outer_and_inner(scale);
+        // The image overlays (the dragged image, the cursor the renderer draws) are drawn over
+        // everything, past the item tree: over the content, where they are. Where they were,
+        // when they moved, was marked dirty besides the items.
+        let window = crate::window::WindowInner::from_pub(self.window_adapter.window());
+        for overlay in window.image_overlay_rects() {
+            if let Some(over) = overlay.intersection(&outer) {
+                scroll.front.add_rect(over);
+            }
+        }
         // What doesn't move with the content: what's behind it and over it, and what was marked
         // dirty besides the items.
         let outside = scroll.before.union(&after).union(force_dirty);

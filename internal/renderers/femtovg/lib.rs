@@ -581,8 +581,9 @@ impl<B: GraphicsBackend> FemtoVGRenderer<B> {
                     } else {
                         // A buffer of unknown age is repainted as a whole, but the frame
                         // differs from the previous one only by what changed. A resized one
-                        // differs as a whole.
-                        history.push(can_repaint_part.then_some(this_frame));
+                        // differs as a whole, and so does one after a frame drawn without the
+                        // partial renderer (what changed is known since the frame before that).
+                        history.push((can_repaint_part && cache_knows_target).then_some(this_frame));
                         if self.partial_debug == partial::DebugMode::Log {
                             i_slint_core::debug_log!(
                                 "FemtoVG: buffer age {buffer_age}, repainting all"
